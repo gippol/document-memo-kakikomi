@@ -13,10 +13,14 @@ import {
   isOverdue,
   KIND_LABEL,
   KINDS,
+  LEVEL_LABEL,
+  LEVEL_NAME,
+  levelOf,
+  levelText,
   NOTE_KINDS,
   normalizeFields,
   PRIORITIES,
-  PRIORITY_LABEL,
+  withKind,
   type NoteFields,
   type NoteKind,
   type Priority,
@@ -106,6 +110,7 @@ export const KIND_STYLE: Record<NoteKind, string> = {
   decision: "text-[#9fd49f]",
   action: "text-accent",
   question: "text-[#b9d7f2]",
+  risk: "text-warn",
 };
 
 /** 優先度の文字色（高は目立たせ、低は控えめに） */
@@ -130,7 +135,7 @@ function fmt(iso: string) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-const SHORTHAND_HINT = "Ctrl+Enter: 保存 / Esc: キャンセル\n先頭に /決 /宿 /質 /メ で種類、@担当 !12/1 /高 で担当者・期限・優先度";
+const SHORTHAND_HINT = "Ctrl+Enter: 保存 / Esc: キャンセル\n先頭に /決 /宿 /質 /リ /メ で種類、@担当 !12/1 /高 で担当者・期限・優先度（リスクの影響は /大 /中 /小）";
 
 const INPUT = "border border-dim bg-bg px-1 text-bright caret-bright outline-none placeholder:text-dim focus:border-fg";
 
@@ -160,6 +165,8 @@ function NoteEditor(props: {
     setCursor(r.cursor);
   };
   const save = () => props.onSave(normalizeFields(applyShorthand(fields, new Date())));
+  /** 重み付けの欄（宿題・質問は優先度、リスクは影響） */
+  const level = hasTask(fields.kind) ? KINDS[fields.kind].task.level : "priority";
   // 種類のボタン・担当者・期限の欄にいても Ctrl+Enter / Esc が効くよう、まとめて受ける
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -174,7 +181,7 @@ function NoteEditor(props: {
     <div className="mt-1" onKeyDown={onKeyDown}>
       <div className="mb-1 flex flex-wrap items-center gap-x-1">
         {NOTE_KINDS.map((k) => (
-          <button key={k} type="button" onClick={() => set({ kind: k })} className={`btn ${fields.kind === k ? "on" : ""}`}>
+          <button key={k} type="button" onClick={() => setFields((f) => withKind(f, k))} className={`btn ${fields.kind === k ? "on" : ""}`}>
             {KIND_LABEL[k]}
           </button>
         ))}
@@ -220,15 +227,15 @@ function NoteEditor(props: {
             />
           </label>
           <span className="flex items-center gap-1 text-dim">
-            優先度
+            {LEVEL_NAME[level]}
             {([undefined, ...PRIORITIES] as const).map((p) => (
               <button
                 key={p ?? "none"}
                 type="button"
-                onClick={() => set({ priority: p })}
-                className={`btn ${fields.priority === p ? "on" : ""}`}
+                onClick={() => set({ [level]: p })}
+                className={`btn ${fields[level] === p ? "on" : ""}`}
               >
-                {p ? PRIORITY_LABEL[p] : "なし"}
+                {p ? LEVEL_LABEL[level][p] : "なし"}
               </button>
             ))}
           </span>
@@ -284,22 +291,27 @@ function Quote({ text }: { text: string }) {
   return <div className="mt-1 line-clamp-3 whitespace-pre-line border-l-2 border-accent/70 pl-[1ch] text-dim">{text}</div>;
 }
 
-/** 宿題・質問の状態・担当者・期限 */
+/** 宿題・質問・リスクの状態・担当者・期限 */
 function TaskLine({ note, kind }: { note: Note; kind: TaskKind }) {
   const today = new Date();
   const overdue = isOverdue({ ...note, kind }, today);
   const dueToday = !note.done && note.due === formatDate(today);
   const doneOn = note.done ? doneAtLabel(note.doneAt, today) : null;
   const late = note.done ? daysLate(note.due, note.doneAt) : 0;
+  const level = levelText(note);
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-[1ch]">
       <span className={note.done ? "text-dim" : overdue ? "text-warn" : "text-bright"}>
-        [{note.done ? "x" : " "}] {note.done ? DONE_LABEL[kind] : "未完了"}
+        [{note.done ? "x" : " "}] {note.done ? DONE_LABEL[kind] : KINDS[kind].task.openLabel}
         {doneOn && ` ${doneOn}`}
         {note.done && note.doneBy && ` (${note.doneBy})`}
       </span>
       {late > 0 && <span className="text-warn">{late}日遅れ</span>}
-      {note.priority && <span className={PRIORITY_STYLE[note.priority]}>優先度:{PRIORITY_LABEL[note.priority]}</span>}
+      {level && (
+        <span className={PRIORITY_STYLE[levelOf(note)!]}>
+          {level.name}:{level.value}
+        </span>
+      )}
       {note.assignee && <span className="text-fg">@{note.assignee}</span>}
       {note.due && (
         <span className={overdue ? "text-warn" : dueToday ? "text-accent" : "text-fg"}>
@@ -423,7 +435,7 @@ function NoteCard(props: {
             <>
               {hasTask(kind) && (
                 <button onClick={props.onToggleDone} className="btn">
-                  {note.done ? "未完了に戻す" : `${DONE_LABEL[kind]}にする`}
+                  {note.done ? `${KINDS[kind].task.openLabel}に戻す` : `${DONE_LABEL[kind]}にする`}
                 </button>
               )}
               <button onClick={() => setEditing(true)} className="btn">

@@ -473,7 +473,7 @@ export default function App() {
         <button onClick={pickFolder} className="btn" title={root}>
           {rootName}/
         </button>
-        <button onClick={() => setBoardOpen(true)} className="btn" title="フォルダ全体の未完了の宿題・質問と、決定事項の台帳">
+        <button onClick={() => setBoardOpen(true)} className="btn" title="フォルダ全体の未完了の宿題・質問・リスクと、決定事項の台帳">
           BOARD
         </button>
         <span className="truncate text-bright">{currentPath ?? "--"}</span>

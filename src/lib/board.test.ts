@@ -7,6 +7,7 @@ import {
   dueAlert,
   dueAlertMessage,
   filterKind,
+  isUnassigned,
   setNoteDone,
   endOfWeek,
   filterBoard,
@@ -16,6 +17,7 @@ import {
   type BoardItem,
   type NotesFileEntry,
 } from "./board";
+import type { TaskKind } from "./noteMeta";
 import { emptyNotesFile, serializeNotesFile, type Note } from "./notesFile";
 
 // 2026-11-23 は月曜。今週の終わりは 11/29（日）
@@ -40,7 +42,7 @@ function entry(path: string, notes: Note[], docExists = true): NotesFileEntry {
 
 function item(n: Partial<Note>, docPath = "a.md"): BoardItem {
   const x = note({ kind: "action", ...n });
-  return { docPath, docExists: true, note: x, kind: x.kind as "action" | "question", where: null };
+  return { docPath, docExists: true, note: x, kind: x.kind as TaskKind, where: null };
 }
 
 describe("collectBoard", () => {
@@ -148,7 +150,7 @@ describe("boardMarkdown", () => {
     const md = boardMarkdown(groupBoard(items, "assignee", TODAY), summarizeBoard(items, TODAY), TODAY);
     expect(md).toBe(
       [
-        "# 未完了の宿題・質問（2026-11-23）",
+        "# 未完了の宿題・質問・リスク（2026-11-23）",
         "",
         "- 期限切れ 0件 / 今週 0件 / 担当なし 1件（全 3件）",
         "",
@@ -167,7 +169,7 @@ describe("boardMarkdown", () => {
   });
 
   it("空のとき", () => {
-    expect(boardMarkdown([], summarizeBoard([], TODAY), TODAY)).toContain("（未完了の宿題・質問はありません）");
+    expect(boardMarkdown([], summarizeBoard([], TODAY), TODAY)).toContain("（未完了の宿題・質問・リスクはありません）");
   });
 
   it("優先度は担当者・期限の後ろに書く", () => {
@@ -233,8 +235,8 @@ describe("種類での絞り込み・完了にする", () => {
 
 describe("種類の呼び方", () => {
   it("見出し（書き出すファイルの名前・Issue の題名）と種類の名前", () => {
-    expect(BOARD_TITLE).toEqual({ all: "未完了の宿題・質問", action: "未完了の宿題", question: "未回答の質問" });
-    expect(BOARD_KIND_NAME).toEqual({ all: "宿題・質問", action: "宿題", question: "質問" });
+    expect(BOARD_TITLE).toEqual({ all: "未完了の宿題・質問・リスク", action: "未完了の宿題", question: "未回答の質問", risk: "未解消のリスク" });
+    expect(BOARD_KIND_NAME).toEqual({ all: "宿題・質問・リスク", action: "宿題", question: "質問", risk: "リスク" });
   });
 });
 
@@ -250,12 +252,48 @@ describe("期限前の通知", () => {
     ];
     const a = dueAlert(items, TODAY);
     expect(a).toEqual({ overdue: 2, today: 1, tomorrow: 1 });
-    expect(dueAlertMessage(a)).toBe("期限切れ 2件・今日が期限 1件・明日が期限 1件の宿題・質問があります");
-    expect(dueAlertMessage({ overdue: 0, today: 0, tomorrow: 2 })).toBe("明日が期限 2件の宿題・質問があります");
+    expect(dueAlertMessage(a)).toBe("期限切れ 2件・今日が期限 1件・明日が期限 1件の宿題・質問・リスクがあります");
+    expect(dueAlertMessage({ overdue: 0, today: 0, tomorrow: 2 })).toBe("明日が期限 2件の宿題・質問・リスクがあります");
     expect(dueAlertMessage({ overdue: 0, today: 0, tomorrow: 0 })).toBeNull();
   });
 
   it("月末・年末の明日", () => {
     expect(dueAlert([item({ due: "2027-01-01" })], new Date(2026, 11, 31)).tomorrow).toBe(1);
+  });
+});
+
+describe("リスク", () => {
+  it("未解消のリスクをボードに集める（解消したものは出さない）", () => {
+    const b = collectBoard(
+      [entry("a.md", [note({ kind: "risk", comment: "停電" }), note({ kind: "risk", comment: "解消済み", done: true }), note({ kind: "memo" })])],
+      null,
+    );
+    expect(b.items.map((i) => [i.kind, i.note.comment])).toEqual([["risk", "停電"]]);
+  });
+
+  it("担当者の空のリスクは「担当なし」に数える（質問は数えない）", () => {
+    expect(isUnassigned(item({ kind: "risk" }))).toBe(true);
+    expect(isUnassigned(item({ kind: "risk", assignee: "佐藤" }))).toBe(false);
+    expect(isUnassigned(item({ kind: "question" }))).toBe(false);
+  });
+
+  it("優先度別では影響の大を高と同じに並べ、見出しに影響を添える", () => {
+    const items = [item({ comment: "宿題・高", priority: "high" }), item({ kind: "risk", comment: "リスク・大", impact: "high" }), item({ comment: "宿題・低", priority: "low" })];
+    const groups = groupBoard(items, "priority", TODAY);
+    expect(groups.map((g) => [g.label, g.items.map((i) => i.note.comment)])).toEqual([
+      ["優先度: 高（影響: 大）", ["宿題・高", "リスク・大"]],
+      ["優先度: 低", ["宿題・低"]],
+    ]);
+  });
+
+  it("Markdown ではリスクに「リスク:」と影響を付ける", () => {
+    const items = [item({ kind: "risk", comment: "停電", assignee: "佐藤", impact: "high" })];
+    const md = boardMarkdown(groupBoard(items, "assignee", TODAY), summarizeBoard(items, TODAY), TODAY);
+    expect(md).toContain("- [ ] リスク: 停電 — @佐藤 影響:大（a.md）");
+  });
+
+  it("種類で絞り込める", () => {
+    const items = [item({ comment: "宿題" }), item({ kind: "risk", comment: "リスク" })];
+    expect(filterKind(items, "risk").map((i) => i.note.comment)).toEqual(["リスク"]);
   });
 });

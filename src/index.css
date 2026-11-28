@@ -78,7 +78,7 @@ body {
 
 /*
  * ノートのハイライト（CSS Custom Highlight API。資料の DOM は書き換えない）。
- * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫
+ * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰
  * （選択中は橙、書きかけは青なので、それと紛れない色にする）。古いノートは色の上に波線を重ねる
  */
 ::highlight(note-memo) {
@@ -92,6 +92,9 @@ body {
 }
 ::highlight(note-question) {
   background-color: #d8cdf5;
+}
+::highlight(note-risk) {
+  background-color: #d6d3cf;
 }
 ::highlight(note-stale) {
   text-decoration: underline wavy var(--color-warn);
@@ -665,6 +668,10 @@ body {
   background-color: rgb(140 110 220 / 0.3);
   color: transparent;
 }
+.doc-pdf ::highlight(note-risk) {
+  background-color: rgb(120 115 110 / 0.35);
+  color: transparent;
+}
 .doc-pdf ::highlight(note-stale) {
   color: transparent;
 }
@@ -753,6 +760,10 @@ body {
 .cell-mark.kind-question {
   background: rgb(216 205 245 / 0.5);
   outline-color: #8f7bd0;
+}
+.cell-mark.kind-risk {
+  background: rgb(214 211 207 / 0.6);
+  outline-color: #8a847d;
 }
 .cell-mark.stale {
   outline: 1px dashed var(--color-warn);

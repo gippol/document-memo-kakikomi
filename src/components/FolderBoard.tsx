@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BoardData, BoardItem, FolderNote } from "../lib/board";
+import { BOARD_KIND_NAME, type BoardData, type BoardItem, type FolderNote } from "../lib/board";
 import type { LedgerData } from "../lib/ledger";
 import { DecisionLedger } from "./DecisionLedger";
 import { TaskBoard } from "./TaskBoard";
@@ -55,7 +55,7 @@ export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, erro
   }, [onClose]);
 
   const tabs: [BoardTab, string, number | undefined][] = [
-    ["tasks", "宿題・質問", board?.items.length],
+    ["tasks", BOARD_KIND_NAME.all, board?.items.length],
     ["decisions", "決定事項", decisions?.items.length],
   ];
   const unreadable = (tab === "tasks" ? board : decisions)?.unreadable ?? [];

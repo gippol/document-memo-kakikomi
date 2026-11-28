@@ -1,5 +1,5 @@
 import type { NoteView } from "../components/NotesPanel";
-import { daysLate, doneAtLabel, dueLabel, formatDate, hasTask, KINDS, NOTE_KINDS, PRIORITY_LABEL, type NoteKind, type Priority } from "./noteMeta";
+import { daysLate, DONE_LABEL, doneAtLabel, dueLabel, formatDate, hasTask, KINDS, levelText, NOTE_KINDS, type NoteKind, type Priority } from "./noteMeta";
 import { kindOf, locationLabel, sortNoteViews } from "./noteViews";
 
 export interface MinutesOptions {
@@ -62,21 +62,22 @@ function sourceOf(v: NoteView): string {
 }
 
 /**
- * 宿題・質問の担当者・期限・優先度・完了日の表記
- * （例: `@田中 〜12/1 優先度:高`、`@田中 〜12/1 完了:12/3(佐藤) 2日遅れ`。完了にした人は担当者と紛れないよう括弧に入れる）
+ * 宿題・質問・リスクの担当者・期限・優先度（リスクは影響）・完了日の表記
+ * （例: `@田中 〜12/1 優先度:高`、`@佐藤 影響:大`、`@田中 〜12/1 完了:12/3(佐藤) 2日遅れ`。完了にした人は担当者と紛れないよう括弧に入れる。リスクは `解消:12/3`）
  */
 export function taskMeta(
-  n: { assignee?: string; due?: string; priority?: Priority; done?: boolean; doneAt?: string; doneBy?: string },
+  n: { kind?: NoteKind; assignee?: string; due?: string; priority?: Priority; impact?: Priority; done?: boolean; doneAt?: string; doneBy?: string },
   today: Date,
 ): string {
   const doneDate = n.done ? doneAtLabel(n.doneAt, today) : null;
   const doneOn = doneDate && n.doneBy ? `${doneDate}(${n.doneBy})` : doneDate;
   const late = n.done ? daysLate(n.due, n.doneAt) : 0;
+  const level = levelText(n);
   return [
     n.assignee && `@${n.assignee}`,
     n.due && `〜${dueLabel(n.due, today)}`,
-    n.priority && `優先度:${PRIORITY_LABEL[n.priority]}`,
-    doneOn && `完了:${doneOn}`,
+    level && `${level.name}:${level.value}`,
+    doneOn && `${n.kind && hasTask(n.kind) ? DONE_LABEL[n.kind] : "完了"}:${doneOn}`,
     late > 0 && `${late}日遅れ`,
   ]
     .filter(Boolean)
@@ -97,7 +98,7 @@ function quoteLine(v: NoteView, indent: string, opts: MinutesOptions): string[] 
   return [`${indent}> ${oneLine(v.note.anchor.quote)}`];
 }
 
-/** 先頭に集める節（決定事項・宿題・質問）。節の無い種類（メモ）は資料の見出しごとにまとめる */
+/** 先頭に集める節（決定事項・宿題・質問・リスク）。節の無い種類（メモ）は資料の見出しごとにまとめる */
 const SECTIONS = NOTE_KINDS.flatMap((kind) => {
   const title = KINDS[kind].minutesTitle;
   return title ? [{ kind, title }] : [];
@@ -105,7 +106,7 @@ const SECTIONS = NOTE_KINDS.flatMap((kind) => {
 
 /**
  * 資料に付けたノートから議事録の Markdown を作る。
- * 決定事項・宿題・質問を先頭に集め、残りのメモは資料の見出し（スライド・シート）ごとにまとめる。
+ * 決定事項・宿題・質問・リスクを先頭に集め、残りのメモは資料の見出し（スライド・シート）ごとにまとめる。
  * どの節も資料上の位置順に並べる。
  */
 export function buildMinutes(views: NoteView[], opts: MinutesOptions): string {

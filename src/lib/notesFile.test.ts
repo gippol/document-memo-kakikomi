@@ -149,3 +149,13 @@ describe("全体メモ", () => {
     expect(f.invalid).toHaveLength(4);
   });
 });
+
+describe("リスクの影響", () => {
+  it("impact を読み書きし、不正な値は読めないノートにする", () => {
+    const n = { ...base, kind: "risk", assignee: "佐藤", impact: "high" };
+    const out = serializeNotesFile(parseNotesFile(json([n]), "a.md"));
+    expect(out).toContain('"impact": "high"');
+    expect(parseNotesFile(out, "a.md").notes[0]).toMatchObject({ kind: "risk", impact: "high" });
+    expect(parseNotesFile(json([{ ...n, impact: "big" }]), "a.md").invalid).toHaveLength(1);
+  });
+});

@@ -15,13 +15,15 @@ export interface Note {
   /** 種類。無いときはメモ（v1 の任意フィールド。古い版のアプリでも読める） */
   kind?: NoteKind;
   comment: string;
-  /** 担当者（宿題・質問のみ） */
+  /** 担当者（宿題・質問・リスクのみ） */
   assignee?: string;
-  /** 期限 YYYY-MM-DD（宿題・質問のみ） */
+  /** 期限 YYYY-MM-DD（宿題・質問・リスクのみ） */
   due?: string;
   /** 優先度（宿題・質問のみ） */
   priority?: Priority;
-  /** 宿題は完了、質問は回答済み */
+  /** 影響（リスクのみ。値は優先度と同じ high / medium / low で、表示は大・中・小） */
+  impact?: Priority;
+  /** 宿題は完了、質問は回答済み、リスクは解消 */
   done?: boolean;
   /** 完了（回答済み）にした日時 ISO 8601（done のときだけ。この記録を始める前に完了にしたノートには無い） */
   doneAt?: string;
@@ -170,6 +172,7 @@ export function isNote(v: unknown): v is Note {
   if (v.kind !== undefined && !isNoteKind(v.kind)) return false;
   if (!optStr(v.assignee) || (v.due !== undefined && !isDueDate(v.due))) return false;
   if (v.priority !== undefined && !isPriority(v.priority)) return false;
+  if (v.impact !== undefined && !isPriority(v.impact)) return false;
   if (v.done !== undefined && typeof v.done !== "boolean") return false;
   if (!optStr(v.doneAt) || !optStr(v.doneBy) || !optStr(v.author)) return false;
   if (v.supersedes !== undefined && !isSupersedes(v.supersedes)) return false;
@@ -195,6 +198,7 @@ export function serializeNotesFile(file: NotesFile): string {
         assignee: n.assignee || undefined,
         due: n.due || undefined,
         priority: n.priority || undefined,
+        impact: n.impact || undefined,
         done: n.done || undefined,
         doneAt: (n.done && n.doneAt) || undefined,
         doneBy: (n.done && n.doneBy) || undefined,

@@ -184,3 +184,17 @@ describe("minutesFileName", () => {
     expect(minutesFileName("README", "2026-11-20")).toBe("README_議事録_2026-11-20.md");
   });
 });
+
+describe("リスク", () => {
+  it("「## リスク」の節に影響と状態を出す（解消したものは 解消:日付）", () => {
+    const md = buildMinutes(
+      [
+        view({ kind: "risk", comment: "停電のおそれ", assignee: "佐藤", impact: "high" }, { paragraph: 1 }),
+        view({ kind: "risk", comment: "人が足りない", done: true, doneAt: "2026-11-22T03:00:00.000Z" }, { paragraph: 2 }),
+        view({ kind: "question", comment: "予備の電源は？" }, { paragraph: 3 }),
+      ],
+      opts,
+    );
+    expect(md).toContain(["## 質問", "", "- [ ] 予備の電源は？（¶3）", "", "## リスク", "", "- [ ] 停電のおそれ — @佐藤 影響:大（¶1）", "- [x] 人が足りない — 解消:11/22（¶2）"].join("\n"));
+  });
+});

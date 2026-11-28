@@ -9,6 +9,7 @@ import {
   KINDS,
   NOTE_KINDS,
   TASK_KINDS,
+  withKind,
   nextDoneAt,
   normalizeFields,
   parseDue,
@@ -22,7 +23,7 @@ const memo = (comment: string): NoteFields => ({ kind: "memo", comment });
 
 describe("種類の表", () => {
   it("宿題・質問の決まりがあるのは TaskKind の種類だけ", () => {
-    expect(TASK_KINDS).toEqual(["action", "question"]);
+    expect(TASK_KINDS).toEqual(["action", "question", "risk"]);
     expect(NOTE_KINDS.filter((k) => KINDS[k].task !== undefined)).toEqual(TASK_KINDS);
     expect(hasTask("memo")).toBe(false);
     expect(hasTask("decision")).toBe(false);
@@ -188,5 +189,55 @@ describe("isOverdue", () => {
     expect(isOverdue({ kind: "action", due: "2026-11-23" }, TODAY)).toBe(false);
     expect(isOverdue({ kind: "action", due: "2026-11-22", done: true }, TODAY)).toBe(false);
     expect(isOverdue({ kind: "decision", due: "2026-11-22" }, TODAY)).toBe(false);
+  });
+});
+
+describe("リスク", () => {
+  const risk = (comment: string): NoteFields => applyShorthand(memo(comment), TODAY);
+
+  it("/リ で種類、/大 /中 /小 で影響", () => {
+    expect(risk("/リ @佐藤 /大 サーバーが止まるかも")).toMatchObject({ kind: "risk", assignee: "佐藤", impact: "high", comment: "サーバーが止まるかも" });
+    expect(risk("/リスク /小 x")).toMatchObject({ kind: "risk", impact: "low" });
+    expect(risk("/リ /中 x")).toMatchObject({ kind: "risk", impact: "medium" });
+    expect(risk("/リ /中 x").priority).toBeUndefined();
+  });
+
+  it("種類を書かずに /大 /小 だけ書いたらリスク、/高 /低 だけなら宿題", () => {
+    expect(risk("/大 停電のおそれ")).toMatchObject({ kind: "risk", impact: "high" });
+    expect(risk("/高 見積もり")).toMatchObject({ kind: "action", priority: "high" });
+  });
+
+  it("種類に合わせて読み替える（/リ /高 は影響 大、/宿 /大 は優先度 高）", () => {
+    const r = risk("/リ /高 x");
+    expect(r).toMatchObject({ kind: "risk", impact: "high" });
+    expect(r.priority).toBeUndefined();
+    const a = risk("/宿 /大 x");
+    expect(a).toMatchObject({ kind: "action", priority: "high" });
+    expect(a.impact).toBeUndefined();
+  });
+
+  it("リスクは優先度でなく影響を持つ（正規化）", () => {
+    expect(normalizeFields({ kind: "risk", comment: "x", impact: "low", done: true })).toEqual({ kind: "risk", comment: "x", impact: "low", done: true });
+    expect(normalizeFields({ kind: "action", comment: "x", priority: "low", impact: "high" })).toEqual({ kind: "action", comment: "x", priority: "low" });
+    // 種類だけ変えたときは、もう一方を引き継ぐ
+    expect(normalizeFields({ kind: "risk", comment: "x", priority: "high" })).toEqual({ kind: "risk", comment: "x", impact: "high" });
+    expect(normalizeFields({ kind: "memo", comment: "x", impact: "high" })).toEqual({ kind: "memo", comment: "x" });
+  });
+
+  it("種類のボタンで宿題 ⇔ リスクにすると、優先度の高 ⇔ 影響の大を引き継ぐ", () => {
+    const r = withKind({ kind: "action", comment: "x", priority: "high" }, "risk");
+    expect(r).toMatchObject({ kind: "risk", impact: "high" });
+    expect(r.priority).toBeUndefined();
+    const a = withKind(r, "action");
+    expect(a).toMatchObject({ kind: "action", priority: "high" });
+    expect(a.impact).toBeUndefined();
+    // メモにしても値は残す（戻したときのため。保存時に正規化で落とす）
+    expect(withKind(r, "memo")).toMatchObject({ kind: "memo", impact: "high" });
+  });
+
+  it("影響の変更も sameFields で分かる", () => {
+    const f: NoteFields = { kind: "risk", comment: "x", impact: "high" };
+    expect(sameFields(f, { ...f, impact: "low" })).toBe(false);
+    expect(fieldsPatch(f)).toMatchObject({ kind: "risk", impact: "high", priority: undefined });
   });
 });
