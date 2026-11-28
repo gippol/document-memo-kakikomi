@@ -37,7 +37,10 @@
   - [x] まず GitHub Actions で TypeScript 側の CI: PR とプッシュのたびに `npm ci` → `npm test` → `npx tsc --noEmit -p .`（`.github/workflows/ci.yml` を 1 つ置く。Windows でなく ubuntu で足りる。版と名前のずれも `appInfo.test.ts` で見つかる）
     - 対応: `.github/workflows/ci.yml`。PR と main へのプッシュで ubuntu・Node 24。同じブランチで新しく走ったら古い実行は止める。ランナーは UTC だが、日付のテストは `TZ=UTC` でも通ることを確かめた
   - [ ] Rust の CI: `cargo test`・`cargo clippy`。Tauri のビルドに要るもの（ubuntu なら webkit2gtk など、または windows-latest）を入れる必要があり重いので、TypeScript 側の後
-  - [ ] ESLint（React のフックの依存配列の漏れなど）。入れたら CI でも走らせる
+  - [x] ESLint（React のフックの依存配列の漏れなど）。入れたら CI でも走らせる
+    - 対応: `eslint.config.js`。`npm run lint` で走らせ、CI の型検査の後でも走らせる。JS・TypeScript の推奨ルールと、フックの決まり（`rules-of-hooks`・`exhaustive-deps`）
+    - 入れた時点の指摘で本当のバグは無かった。依存配列の漏れは 0 件（前から止めていた 2 か所は意図どおりなので理由をコメントに書いた）
+    - 入れなかったもの: React Compiler 向けのルール（`refs`・`set-state-in-effect` など。Compiler は使っておらず、`ref.current = 最新の値` のような意図した書き方まで指摘される）、`preserve-caught-error`（投げ直すエラーの文言に元のメッセージを入れている）、`react-refresh`（開発中の自動更新の注意だけ）
   - [ ] 余裕があれば `npm run tauri build` でインストーラーが作れることも CI で確かめる（時間がかかるので main へのマージ時だけ）
 - [x] **11. アプリ名・バージョン表記の統一**（`productName` / Cargo / npm / 画面表示 / `authors`）
   - 対応: 画面に出す名前は「資料メモ かきこみ」（`productName`・ウィンドウのタイトル・最初の画面）。実行ファイル名（`mainBinaryName`）・パッケージ名・識別子は英数字のまま。最初の画面の版は `v0.1.0` の書き込みをやめて `package.json` から読む。`authors` は `gippol`。3 つのファイルの版と名前がそろっていることを `appInfo.test.ts` で確かめる

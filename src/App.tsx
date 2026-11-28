@@ -334,6 +334,7 @@ export default function App() {
       setActiveId(v.note.id);
       setFocusTick((n) => n + 1);
     }
+    // 飛ぶのは資料の準備ができたときだけ。絞り込み・回・jumpTo が変わっても飛び直さない
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingJump, currentPath, doc, docText, views]);
 
