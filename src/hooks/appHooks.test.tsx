@@ -1,0 +1,171 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NoteView } from "../components/NotesPanel";
+import type { Note, NotesFile } from "../lib/notesFile";
+import { useDeleteUndo } from "./useDeleteUndo";
+import { useNoteList } from "./useNoteList";
+import { useShortcuts } from "./useShortcuts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | null = null;
+let host: HTMLElement | null = null;
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = null;
+  host = null;
+});
+
+/** フックを部品の中で動かし、最新の戻り値を返す関数を返す */
+function mount<T>(useHook: () => T): () => T {
+  const out: { current: T | null } = { current: null };
+  function Probe() {
+    out.current = useHook();
+    return null;
+  }
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root!.render(<Probe />));
+  return () => out.current!;
+}
+
+const anchor = { type: "text" as const, quote: "引用", prefix: "", suffix: "", start: 0, end: 2, sourceSha256: "x" };
+
+function note(id: string, n: Partial<Note> = {}): Note {
+  return { id, comment: id, createdAt: "2026-11-20T03:00:00.000Z", updatedAt: "2026-11-20T03:00:00.000Z", anchor, ...n };
+}
+
+const view = (n: Note): NoteView => ({ note: n, status: "ok", stale: false, target: null, sortKey: 0 });
+
+describe("useNoteList", () => {
+  const views = [
+    view(note("memo-old")),
+    view(note("action-new", { kind: "action", createdAt: "2026-11-27T03:00:00.000Z" })),
+  ];
+
+  it("絞り込み・回で隠れているノートを focus すると、絞り込みと回を外して選ぶ", () => {
+    const get = mount(() => useNoteList(views));
+    act(() => {
+      get().setFilter("action");
+      // 新しい回（action-new の作成日）だけにする
+      get().setSession(get().sessions[0].date);
+    });
+    expect(get().sortedViews.map((v) => v.note.id)).toEqual(["action-new"]);
+    const tick = get().focusTick;
+
+    act(() => get().focus(views[0].note));
+    expect(get().filter).toBe("all");
+    expect(get().session).toBeNull();
+    expect(get().activeId).toBe("memo-old");
+    expect(get().focusTick).toBe(tick + 1);
+  });
+
+  it("見えているノートを focus しても絞り込みは変えない", () => {
+    const get = mount(() => useNoteList(views));
+    act(() => get().setFilter("action"));
+    act(() => get().focus(views[1].note));
+    expect(get().filter).toBe("action");
+    expect(get().activeId).toBe("action-new");
+  });
+
+  it("unhide は回を指定した回に切り替えられる（追加したノートは今日の回へ）", () => {
+    const get = mount(() => useNoteList(views));
+    act(() => get().setSession("2026-11-27"));
+    act(() => get().unhide({ createdAt: "2026-11-29T03:00:00.000Z" }, "2026-11-29"));
+    expect(get().session).toBe("2026-11-29");
+  });
+
+  it("reset で選択を外し、すべての回に戻す（絞り込みと並べ方は残す）", () => {
+    const get = mount(() => useNoteList(views));
+    act(() => {
+      get().setActiveId("memo-old");
+      get().setSession("2026-11-27");
+      get().setFilter("action");
+    });
+    act(() => get().reset());
+    expect(get().activeId).toBeNull();
+    expect(get().session).toBeNull();
+    expect(get().filter).toBe("action");
+  });
+});
+
+describe("useDeleteUndo", () => {
+  it("削除して取り消すと、元の位置に戻して onRestored を呼ぶ", () => {
+    let file: NotesFile = { version: 1, source: { file: "a.md" }, notes: [note("n1"), note("n2"), note("n3")], invalid: [] };
+    const onRestored = vi.fn();
+    const get = mount(() =>
+      useDeleteUndo({
+        root: "C:/root",
+        currentPath: "a.md",
+        canEdit: true,
+        updateNotes: (fn) => {
+          file = fn(file);
+        },
+        onRestored,
+      }),
+    );
+    expect(get().canUndo).toBe(false);
+
+    act(() => get().deleteNote("n2"));
+    expect(file.notes.map((n) => n.id)).toEqual(["n1", "n3"]);
+    expect(get().canUndo).toBe(true);
+    expect(get().toast).toEqual({ label: "n2" });
+
+    act(() => get().undo());
+    expect(file.notes.map((n) => n.id)).toEqual(["n1", "n2", "n3"]);
+    expect(onRestored).toHaveBeenCalledWith(expect.objectContaining({ id: "n2" }));
+    expect(get().canUndo).toBe(false);
+    expect(get().toast).toBeNull();
+  });
+});
+
+describe("useShortcuts", () => {
+  const press = (key: string, opts: KeyboardEventInit = {}, target: EventTarget = document.body) =>
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...opts }));
+    });
+
+  function setup(opts: { enabled?: boolean; canUndo?: boolean } = {}) {
+    const h = { onUndo: vi.fn(), onAddNote: vi.fn(), onAddPlace: vi.fn() };
+    mount(() => useShortcuts({ enabled: opts.enabled ?? true, canUndo: opts.canUndo ?? true, ...h }));
+    return h;
+  }
+
+  it("Ctrl+M でノート、Ctrl+Shift+M で全体メモ、Ctrl+Z で取り消し", () => {
+    const h = setup();
+    press("m", { ctrlKey: true });
+    press("M", { ctrlKey: true, shiftKey: true });
+    press("z", { ctrlKey: true });
+    expect(h.onAddNote).toHaveBeenCalledTimes(1);
+    expect(h.onAddPlace).toHaveBeenCalledTimes(1);
+    expect(h.onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it("入力欄の Ctrl+Z は入力の取り消しのまま（横取りしない）", () => {
+    const h = setup();
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    press("z", { ctrlKey: true }, input);
+    expect(h.onUndo).not.toHaveBeenCalled();
+    input.remove();
+  });
+
+  it("戻せる削除が無いとき・ダイアログを開いているときは受けない", () => {
+    const h = setup({ canUndo: false });
+    press("z", { ctrlKey: true });
+    expect(h.onUndo).not.toHaveBeenCalled();
+    act(() => root?.unmount());
+    host?.remove();
+
+    const h2 = setup({ enabled: false });
+    press("m", { ctrlKey: true });
+    press("z", { ctrlKey: true });
+    expect(h2.onAddNote).not.toHaveBeenCalled();
+    expect(h2.onUndo).not.toHaveBeenCalled();
+  });
+});
