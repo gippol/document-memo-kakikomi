@@ -24,10 +24,10 @@ function render(text: string) {
   return host;
 }
 
-/** KaTeX を読み込んで描き直すまで待つ */
-const settle = (el: HTMLElement) => vi.waitFor(() => expect(el.querySelector(".katex, .math-error")).not.toBeNull());
+/** KaTeX を読み込んで描き直すまで待つ（ほかのテストと並んで動くと、初めての読み込みに 1 秒以上かかる） */
+const settle = (el: HTMLElement) => vi.waitFor(() => expect(el.querySelector(".katex, .math-error")).not.toBeNull(), { timeout: 10_000 });
 
-describe("MathText", () => {
+describe("MathText", { timeout: 15_000 }, () => {
   it("数式の無いコメントは文字のまま", () => {
     const el = render("ふつうのメモ $5 と $10");
     expect(el.textContent).toBe("ふつうのメモ $5 と $10");
