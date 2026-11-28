@@ -12,6 +12,8 @@
   /* ノートを示すアクセント色（資料のハイライトとノート一覧で共通） */
   --color-accent: #e8a33d;
   --color-warn: #e5604b;
+  /* 赤シートで隠す塗り */
+  --color-sheet: #c62f25;
   /* 資料側（紙） */
   --color-paper: #f6f4ef;
   --color-ink: #1e1e1e;
@@ -78,7 +80,7 @@ body {
 
 /*
  * ノートのハイライト（CSS Custom Highlight API。資料の DOM は書き換えない）。
- * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰
+ * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰・暗記 朱
  * （選択中は橙、書きかけは青なので、それと紛れない色にする）。古いノートは色の上に波線を重ねる
  */
 ::highlight(note-memo) {
@@ -96,6 +98,9 @@ body {
 ::highlight(note-risk) {
   background-color: #d6d3cf;
 }
+::highlight(note-memorize) {
+  background-color: #f6b3a8;
+}
 ::highlight(note-stale) {
   text-decoration: underline wavy var(--color-warn);
 }
@@ -105,6 +110,12 @@ body {
 }
 ::highlight(note-pending) {
   background-color: #b9d7f2;
+}
+/* 赤シート: 文字を消して赤で塗る（ほかのハイライトより上） */
+::highlight(note-hidden) {
+  background-color: var(--color-sheet);
+  color: transparent;
+  text-decoration: none;
 }
 
 @keyframes card-flash {
@@ -672,6 +683,15 @@ body {
   background-color: rgb(120 115 110 / 0.35);
   color: transparent;
 }
+.doc-pdf ::highlight(note-memorize) {
+  background-color: rgb(230 100 80 / 0.35);
+  color: transparent;
+}
+/* PDF の文字はページ画像にあるので、塗りは不透明にしてその上を覆う */
+.doc-pdf ::highlight(note-hidden) {
+  background-color: var(--color-sheet);
+  color: transparent;
+}
 .doc-pdf ::highlight(note-stale) {
   color: transparent;
 }
@@ -764,6 +784,15 @@ body {
 .cell-mark.kind-risk {
   background: rgb(214 211 207 / 0.6);
   outline-color: #8a847d;
+}
+.cell-mark.kind-memorize {
+  background: rgb(246 179 168 / 0.5);
+  outline-color: #d9705f;
+}
+/* 赤シート: セルの中身ごと覆う */
+.cell-mark.sheet-hidden {
+  background: var(--color-sheet);
+  outline-color: var(--color-sheet);
 }
 .cell-mark.stale {
   outline: 1px dashed var(--color-warn);

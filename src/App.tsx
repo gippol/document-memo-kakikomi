@@ -18,6 +18,7 @@ import { useFolderNotes } from "./hooks/useFolderNotes";
 import { useNoteList } from "./hooks/useNoteList";
 import { usePaneLayout, PANE_MIN } from "./hooks/usePaneLayout";
 import { usePendingJump } from "./hooks/usePendingJump";
+import { useRedSheet } from "./hooks/useRedSheet";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { createAnchor } from "./lib/anchor";
@@ -90,9 +91,10 @@ export default function App() {
     [notesFile, docText, doc, slides, pages, headings],
   );
   const list = useNoteList(views);
+  const sheet = useRedSheet(currentPath);
   const { activeId, setActiveId, focus } = list;
-  const highlights = useMemo(() => textHighlights(views), [views]);
-  const cellHighlights = useMemo(() => toCellHighlights(views), [views]);
+  const highlights = useMemo(() => textHighlights(views, sheet.isHidden), [views, sheet.isHidden]);
+  const cellHighlights = useMemo(() => toCellHighlights(views, sheet.isHidden), [views, sheet.isHidden]);
   const staleSummary = useMemo(() => summarizeStale(views), [views]);
 
   // ---------- 操作 ----------
@@ -262,15 +264,20 @@ export default function App() {
     }));
   };
 
-  /** クリックした位置を含むノートのうち、範囲が最も狭いものを選ぶ（一覧で隠れていれば見えるようにする） */
+  /**
+   * クリックした位置を含むノートのうち、範囲が最も狭いものを選ぶ（一覧で隠れていれば見えるようにする）。
+   * 赤シートの対象なら、見せる・隠すも切り替える
+   */
   const activateSmallest = (size: (t: NoteTarget) => number | null) => {
     let best: { v: NoteView; n: number } | null = null;
     for (const v of views) {
       const n = v.target ? size(v.target) : null;
       if (n !== null && (!best || n < best.n)) best = { v, n };
     }
-    if (best) focus(best.v.note);
-    else setActiveId(null);
+    if (best) {
+      sheet.toggle(best.v.note);
+      focus(best.v.note);
+    } else setActiveId(null);
   };
 
   const onClickOffset = (off: number) =>
@@ -312,6 +319,7 @@ export default function App() {
         saveState={saveState}
         saveError={saveError}
         hasNotesFile={!!notesFile}
+        redSheet={currentPath ? sheet : null}
       />
 
       <Banners
@@ -425,6 +433,8 @@ export default function App() {
                 onDismissUndo={undo.dismissToast}
                 onPickSupersede={(id) => canEdit && setSupersedeFor(id)}
                 onClearSupersede={(id) => setSupersedes(id, null)}
+                isHidden={sheet.isHidden}
+                onToggleSheet={sheet.toggle}
               />
             )}
           </aside>

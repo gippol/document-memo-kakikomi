@@ -18,11 +18,13 @@ export interface HighlightSpec {
   stale: boolean;
   /** 種類ごとにマーカーの色を変える */
   kind: NoteKind;
+  /** 赤シートで隠す */
+  hidden?: boolean;
 }
 
-/** ハイライトの名前（CSS の ::highlight(...)）。種類ごとの色の上に、古い印（波線）・選択中・書きかけを重ねる */
+/** ハイライトの名前（CSS の ::highlight(...)）。種類ごとの色の上に、古い印（波線）・選択中・書きかけ・赤シートを重ねる */
 const KIND_HIGHLIGHTS = NOTE_KINDS.map((k) => `note-${k}`);
-const HIGHLIGHT_NAMES = [...KIND_HIGHLIGHTS, "note-stale", "note-active", "note-pending"];
+const HIGHLIGHT_NAMES = [...KIND_HIGHLIGHTS, "note-stale", "note-active", "note-pending", "note-hidden"];
 
 export interface TextSelection {
   start: number;
@@ -302,9 +304,11 @@ export function Viewer(props: Props) {
     const byKind = new Map<NoteKind, Range[]>(NOTE_KINDS.map((k) => [k, []]));
     const stale: Range[] = [];
     const active: Range[] = [];
+    const hidden: Range[] = [];
     for (const h of highlights) {
       const r = index.rangeAt(h.start, h.end);
       if (!r) continue;
+      if (h.hidden) hidden.push(r);
       if (h.id === activeId) {
         active.push(r);
         continue;
@@ -317,6 +321,7 @@ export function Viewer(props: Props) {
     setHighlight("note-stale", stale, 2);
     setHighlight("note-active", active, 3);
     setHighlight("note-pending", pend ? [pend] : [], 4);
+    setHighlight("note-hidden", hidden, 5);
   }, [highlights, activeId, pending, textVersion]);
 
   useEffect(

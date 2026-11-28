@@ -6,6 +6,7 @@ import type { NoteView } from "../components/NotesPanel";
 import type { Note, NotesFile } from "../lib/notesFile";
 import { useDeleteUndo } from "./useDeleteUndo";
 import { useNoteList } from "./useNoteList";
+import { useRedSheet } from "./useRedSheet";
 import { useShortcuts } from "./useShortcuts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -168,4 +169,42 @@ describe("useShortcuts", () => {
     expect(h2.onAddNote).not.toHaveBeenCalled();
     expect(h2.onUndo).not.toHaveBeenCalled();
   });
+});
+
+describe("useRedSheet", () => {
+  const k = { id: "k", kind: "memorize" as const };
+  const m = { id: "m" };
+
+  it("クリックで見せ、隠し方を変えると全部隠し直す", () => {
+    const get = mount(() => useRedSheet("a.md"));
+    expect(get().isHidden(k)).toBe(false);
+    act(() => get().setMode("memorize"));
+    expect([get().isHidden(k), get().isHidden(m)]).toEqual([true, false]);
+    // 対象でないノートは切り替えない
+    act(() => get().toggle(m));
+    expect(get().revealedCount).toBe(0);
+    act(() => get().toggle(k));
+    expect(get().isHidden(k)).toBe(false);
+    act(() => get().setMode("all"));
+    expect([get().isHidden(k), get().isHidden(m)]).toEqual([true, true]);
+  });
+
+  it("資料を替えると見せたものを隠し直す（隠し方は残す）", () => {
+    const out: { current: ReturnType<typeof useRedSheet> | null } = { current: null };
+    function Probe({ path }: { path: string }) {
+      out.current = useRedSheet(path);
+      return null;
+    }
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(<Probe path="a.md" />));
+    act(() => out.current!.setMode("all"));
+    act(() => out.current!.toggle(k));
+    expect(out.current!.revealedCount).toBe(1);
+    act(() => root!.render(<Probe path="b.md" />));
+    expect(out.current!.revealedCount).toBe(0);
+    expect(out.current!.mode).toBe("all");
+  });
+
 });

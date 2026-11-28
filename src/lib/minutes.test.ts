@@ -198,3 +198,11 @@ describe("リスク", () => {
     expect(md).toContain(["## 質問", "", "- [ ] 予備の電源は？（¶3）", "", "## リスク", "", "- [ ] 停電のおそれ — @佐藤 影響:大（¶1）", "- [x] 人が足りない — 解消:11/22（¶2）"].join("\n"));
   });
 });
+
+describe("暗記", () => {
+  it("「## 暗記」の節に集める（担当・期限は持たない）", () => {
+    const md = buildMinutes([view({ kind: "memorize", comment: "内積の定義" }, { paragraph: 3 }), view({ comment: "ふつうのメモ" }, { paragraph: 4 })], opts);
+    expect(md).toContain("## 暗記\n\n- 内積の定義");
+    expect(md.indexOf("## 暗記")).toBeLessThan(md.indexOf("## メモ"));
+  });
+});

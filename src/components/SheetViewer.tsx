@@ -9,6 +9,8 @@ export interface CellHighlight {
   stale: boolean;
   /** 種類ごとにマーカーの色を変える */
   kind: NoteKind;
+  /** 赤シートで隠す */
+  hidden?: boolean;
 }
 
 export interface CellSelection {
@@ -325,7 +327,7 @@ export function SheetViewer(props: Props) {
         >
           <Grid sheet={sheet} />
           {boxes.map(({ h, box }) => (
-            <div key={h.id} className={`cell-mark kind-${h.kind} ${h.id === activeId ? "active" : h.stale ? "stale" : ""}`} style={style(box)} />
+            <div key={h.id} className={`cell-mark kind-${h.kind} ${h.hidden ? "sheet-hidden" : h.id === activeId ? "active" : h.stale ? "stale" : ""}`} style={style(box)} />
           ))}
           {pendBox && <div className="cell-mark pending" style={style(pendBox)} />}
           {selBox && <div className="cell-sel" style={style(selBox)} />}

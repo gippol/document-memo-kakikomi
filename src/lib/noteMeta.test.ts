@@ -241,3 +241,10 @@ describe("リスク", () => {
     expect(fieldsPatch(f)).toMatchObject({ kind: "risk", impact: "high", priority: undefined });
   });
 });
+
+describe("暗記", () => {
+  it("/暗 で種類が暗記になる。担当・期限は付かない", () => {
+    expect(applyShorthand(memo("/暗 ベクトルの内積の定義"), TODAY)).toEqual({ kind: "memorize", comment: "ベクトルの内積の定義" });
+    expect(hasTask("memorize")).toBe(false);
+  });
+});
