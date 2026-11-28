@@ -14,6 +14,8 @@ import {
   KIND_LABEL,
   KINDS,
   nextDoneAt,
+  IMPACT_LABEL,
+  levelOf,
   priorityRank,
   PRIORITY_LABEL,
   TASK_KINDS,
@@ -166,7 +168,8 @@ export function isThisWeek(item: BoardItem, today: Date): boolean {
   return !!due && due >= formatDate(today) && due <= endOfWeek(today);
 }
 
-export const isUnassigned = (item: BoardItem) => item.kind === "action" && !item.note.assignee;
+/** 担当者の要る種類（宿題・リスク）で担当者が空のもの */
+export const isUnassigned = (item: BoardItem) => KINDS[item.kind].task.needsAssignee && !item.note.assignee;
 
 const overdue = (item: BoardItem, today: Date) => isOverdue({ kind: item.kind, done: item.note.done, due: item.note.due }, today);
 
@@ -186,12 +189,12 @@ export function filterBoard(items: BoardItem[], filter: BoardFilter, today: Date
   return items;
 }
 
-/** 期限の近い順（期限切れが先頭、期限なしは末尾）。同じなら優先度（高 → 中・なし → 低）・資料・作成順 */
+/** 期限の近い順（期限切れが先頭、期限なしは末尾）。同じなら優先度（リスクは影響。高 → 中・なし → 低）・資料・作成順 */
 export function sortByDue(items: BoardItem[]): BoardItem[] {
   return [...items].sort(
     (a, b) =>
       (a.note.due ?? "9999").localeCompare(b.note.due ?? "9999") ||
-      priorityRank(a.note.priority) - priorityRank(b.note.priority) ||
+      priorityRank(levelOf(a.note)) - priorityRank(levelOf(b.note)) ||
       a.docPath.localeCompare(b.docPath, "ja") ||
       a.note.createdAt.localeCompare(b.note.createdAt),
   );
@@ -203,7 +206,7 @@ const UNASSIGNED = "担当なし";
  * グループに分ける。
  * - assignee: 担当者ごと。担当なしを先頭にして目立たせ、残りは名前順
  * - due: 期限切れ・今週・来週以降・期限なし
- * - priority: 高・中・なし・低
+ * - priority: 高・中・なし・低（リスクは影響の大を高と同じに。リスクがあれば見出しに影響も添える）
  * どのグループの中も期限の近い順
  */
 export function groupBoard(items: BoardItem[], grouping: BoardGrouping, today: Date): BoardGroup[] {
@@ -211,12 +214,16 @@ export function groupBoard(items: BoardItem[], grouping: BoardGrouping, today: D
   if (grouping === "priority") {
     const keys: (Priority | "none")[] = ["high", "medium", "none", "low"];
     return keys
-      .map((k) => ({
-        key: `priority:${k}`,
-        label: k === "none" ? "優先度なし" : `優先度: ${PRIORITY_LABEL[k]}`,
-        warn: false,
-        items: sorted.filter((i) => (i.note.priority ?? "none") === k),
-      }))
+      .map((k) => {
+        const items = sorted.filter((i) => (levelOf(i.note) ?? "none") === k);
+        const impact = k !== "none" && items.some((i) => i.note.impact) ? `（影響: ${IMPACT_LABEL[k]}）` : "";
+        return {
+          key: `priority:${k}`,
+          label: k === "none" ? "優先度なし" : `優先度: ${PRIORITY_LABEL[k]}${impact}`,
+          warn: false,
+          items,
+        };
+      })
       .filter((g) => g.items.length > 0);
   }
   if (grouping === "assignee") {
@@ -259,15 +266,15 @@ export function sourceLabel(item: FolderNote): string {
 
 /**
  * ボードを Markdown にする（会議冒頭の「先週の宿題」確認用。Slack・Confluence にそのまま貼れる）。
- * 行の形は議事録と同じ `- [ ] 内容 — @担当 〜期限（出典）`。質問には「質問:」を付ける
+ * 行の形は議事録と同じ `- [ ] 内容 — @担当 〜期限（出典）`。質問には「質問:」、リスクには「リスク:」を付ける
  */
-export function boardMarkdown(groups: BoardGroup[], summary: BoardSummary, today: Date, title = "未完了の宿題・質問"): string {
+export function boardMarkdown(groups: BoardGroup[], summary: BoardSummary, today: Date, title = BOARD_TITLE.all): string {
   const out = [
     `# ${title}（${formatDate(today)}）`,
     "",
     `- 期限切れ ${summary.overdue}件 / 今週 ${summary.thisWeek}件 / 担当なし ${summary.unassigned}件（全 ${summary.total}件）`,
   ];
-  if (groups.length === 0) out.push("", "（未完了の宿題・質問はありません）");
+  if (groups.length === 0) out.push("", `（${BOARD_TITLE.all}はありません）`);
   for (const g of groups) {
     out.push("", `## ${g.label}`, "");
     for (const i of g.items) {
@@ -348,5 +355,5 @@ export function dueAlertMessage(a: DueAlert): string | null {
     a.today > 0 && `今日が期限 ${a.today}件`,
     a.tomorrow > 0 && `明日が期限 ${a.tomorrow}件`,
   ].filter(Boolean);
-  return parts.length > 0 ? `${parts.join("・")}の宿題・質問があります` : null;
+  return parts.length > 0 ? `${parts.join("・")}の${BOARD_KIND_NAME.all}があります` : null;
 }

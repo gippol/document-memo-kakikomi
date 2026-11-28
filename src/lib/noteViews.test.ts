@@ -147,7 +147,7 @@ describe("種類での絞り込み", () => {
   });
 
   it("件数", () => {
-    expect(countByFilter(views)).toEqual({ all: 5, open: 2, memo: 1, decision: 1, action: 2, question: 1 });
+    expect(countByFilter(views)).toEqual({ all: 5, open: 2, memo: 1, decision: 1, action: 2, question: 1, risk: 0 });
   });
 });
 

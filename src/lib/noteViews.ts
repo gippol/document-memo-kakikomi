@@ -1,7 +1,7 @@
 import { resolveAnchor, type AnchorLocation } from "./anchor";
 import type { LoadedDoc } from "./document";
 import type { PageSpan, SlideSpan } from "./dom";
-import { isOpen, priorityRank, type NoteKind } from "./noteMeta";
+import { isOpen, levelOf, priorityRank, type NoteKind } from "./noteMeta";
 import type { Note, NotesFile } from "./notesFile";
 import { resolvePlace, type HeadingSpan } from "./place";
 import { formatRef, headerLabel, headersAt, resolveCellAnchor } from "./sheet";
@@ -82,7 +82,7 @@ export function buildNoteViews(
  * 一覧の並び順。
  * - position: 資料上の位置順（見つからないものは末尾）
  * - timeline: 新しい順
- * - priority: 未完了の宿題・質問を優先度（高 → 中・なし → 低）・期限の近い順に先頭へ。残りは位置順
+ * - priority: 未完了の宿題・質問・リスクを優先度（リスクは影響。高 → 中・なし → 低）・期限の近い順に先頭へ。残りは位置順
  */
 export function sortNoteViews(views: NoteView[], mode: SortMode): NoteView[] {
   const arr = [...views];
@@ -92,7 +92,7 @@ export function sortNoteViews(views: NoteView[], mode: SortMode): NoteView[] {
     arr.sort(byPosition);
   } else if (mode === "priority") {
     const open = (v: NoteView) => (isOpen({ kind: kindOf(v.note), done: v.note.done }) ? 0 : 1);
-    const rank = (v: NoteView) => (open(v) === 0 ? priorityRank(v.note.priority) : 0);
+    const rank = (v: NoteView) => (open(v) === 0 ? priorityRank(levelOf(v.note)) : 0);
     arr.sort(
       (a, b) =>
         open(a) - open(b) ||
@@ -141,7 +141,7 @@ export function filterNoteViews(views: NoteView[], filter: NoteFilter): NoteView
 
 /** 絞り込みボタンに出す件数 */
 export function countByFilter(views: NoteView[]): Record<NoteFilter, number> {
-  const c: Record<NoteFilter, number> = { all: views.length, open: 0, memo: 0, decision: 0, action: 0, question: 0 };
+  const c: Record<NoteFilter, number> = { all: views.length, open: 0, memo: 0, decision: 0, action: 0, question: 0, risk: 0 };
   for (const v of views) {
     const kind = kindOf(v.note);
     c[kind]++;

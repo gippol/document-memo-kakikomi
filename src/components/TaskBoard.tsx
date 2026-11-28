@@ -17,7 +17,7 @@ import {
   type BoardKind,
   type FolderNote,
 } from "../lib/board";
-import { DONE_LABEL, dueLabel, formatDate, KIND_LABEL, PRIORITY_LABEL } from "../lib/noteMeta";
+import { DONE_LABEL, dueLabel, formatDate, KIND_LABEL, levelOf, levelText } from "../lib/noteMeta";
 import { boardCsv, exportFileName, issueMarkdown, issueTitle } from "../lib/taskExport";
 import { BoardFooter, BoardRow, firstLine, SourceCell } from "./BoardParts";
 import { KIND_STYLE, PRIORITY_STYLE } from "./NotesPanel";
@@ -44,9 +44,10 @@ const FILTERS: BoardFilter[] = ["all", "overdue", "thisWeek", "unassigned"];
 
 /** 種類の切り替えのボタンの説明 */
 const KIND_HINT: Record<BoardKind, string> = {
-  all: "未完了の宿題と未回答の質問",
+  all: "未完了の宿題・未回答の質問・未解消のリスク",
   action: "未完了の宿題だけ",
   question: "未回答の質問だけ（先生・担当者に聞くリスト）",
+  risk: "未解消のリスクだけ",
 };
 
 const KINDS: [BoardKind, string, string][] = (Object.keys(KIND_HINT) as BoardKind[]).map((k) => [
@@ -133,7 +134,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
               key={f}
               onClick={() => setFilter(f)}
               className={`btn ${filter === f ? "on" : ""}`}
-              title={f === "unassigned" ? "担当者が空の宿題（質問は数えません）" : f === "thisWeek" ? "今日から今週の日曜までが期限" : undefined}
+              title={f === "unassigned" ? "担当者が空の宿題・リスク（質問は数えません）" : f === "thisWeek" ? "今日から今週の日曜までが期限" : undefined}
             >
               <span className={warn && filter !== f ? "text-warn" : undefined}>
                 {FILTER_LABEL[f]} {count[f]}件
@@ -240,6 +241,7 @@ function TaskRow({
   onDone(): void;
 }) {
   const n = item.note;
+  const level = levelText(n);
   const overdue = !!n.due && n.due < todayStr;
   const unassigned = isUnassigned(item);
   const doneLabel = DONE_LABEL[item.kind];
@@ -259,8 +261,8 @@ function TaskRow({
       }
     >
       <span className={`shrink-0 ${KIND_STYLE[item.kind]}`}>[{KIND_LABEL[item.kind]}]</span>
-      <span className={`w-[2ch] shrink-0 ${n.priority ? PRIORITY_STYLE[n.priority] : ""}`} title={n.priority ? `優先度: ${PRIORITY_LABEL[n.priority]}` : undefined}>
-        {n.priority ? PRIORITY_LABEL[n.priority] : ""}
+      <span className={`w-[2ch] shrink-0 ${level ? PRIORITY_STYLE[levelOf(n)!] : ""}`} title={level ? `${level.name}: ${level.value}` : undefined}>
+        {level?.value ?? ""}
       </span>
       <span className="min-w-0 flex-1 truncate text-bright">{firstLine(itemText(item))}</span>
       <span className={`shrink-0 ${unassigned ? "bg-warn px-1 text-bg" : n.assignee ? "text-fg" : "text-dim"}`}>

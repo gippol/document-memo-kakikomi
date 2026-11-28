@@ -47,7 +47,7 @@ describe("boardCsv", () => {
     const csv = boardCsv(groupBoard([a, b, c], "assignee", TODAY));
     expect(csv.startsWith("﻿")).toBe(true);
     const lines = csv.slice(1).split("\r\n");
-    expect(lines[0]).toBe("種類,内容,担当,期限,優先度,資料,位置,書いた人,作成日,ノートID");
+    expect(lines[0]).toBe("種類,内容,担当,期限,優先度・影響,資料,位置,書いた人,作成日,ノートID");
     // 担当なしが先頭（同じ期限なら資料のパス順）。コメントが空なら付けた文言
     expect(lines[1]).toBe(`質問,予算は?,,,,sub/b.docx,,,2026-11-20,${b.note.id}`);
     expect(lines[2]).toBe(`宿題,「予算の見直し」,,,,定例.md,§ 予算 L3,,2026-11-20,${c.note.id}`);
@@ -62,7 +62,7 @@ describe("boardCsv", () => {
   });
 
   it("何も無ければ見出し行だけ", () => {
-    expect(boardCsv([])).toBe("﻿種類,内容,担当,期限,優先度,資料,位置,書いた人,作成日,ノートID\r\n");
+    expect(boardCsv([])).toBe("﻿種類,内容,担当,期限,優先度・影響,資料,位置,書いた人,作成日,ノートID\r\n");
   });
 });
 

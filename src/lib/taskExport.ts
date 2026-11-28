@@ -6,11 +6,11 @@
  */
 import { itemText, sourceLabel, type BoardGroup, type BoardItem } from "./board";
 import { indentRest, oneLine } from "./minutes";
-import { formatDate, KIND_LABEL, KINDS, PRIORITY_LABEL } from "./noteMeta";
+import { formatDate, KIND_LABEL, KINDS, levelText } from "./noteMeta";
 
 // ---------- CSV ----------
 
-export const CSV_HEADER = ["種類", "内容", "担当", "期限", "優先度", "資料", "位置", "書いた人", "作成日", "ノートID"];
+export const CSV_HEADER = ["種類", "内容", "担当", "期限", "優先度・影響", "資料", "位置", "書いた人", "作成日", "ノートID"];
 
 /**
  * CSV の 1 マス。区切り・引用符・改行を含めば引用符で囲む。
@@ -35,7 +35,7 @@ function csvRow(i: BoardItem): string[] {
     itemText(i).trim(),
     n.assignee ?? "",
     n.due ?? "",
-    n.priority ? PRIORITY_LABEL[n.priority] : "",
+    levelText(n)?.value ?? "",
     i.docPath,
     i.where ?? "",
     n.author ?? "",
@@ -66,10 +66,11 @@ function issueHeading(g: BoardGroup): string {
 /** 期限は年付きのまま（Issue は後から読み返すので、年をまたいでも分かるように） */
 function issueLine(i: BoardItem): string[] {
   const n = i.note;
+  const level = levelText(n);
   const meta = [
     n.assignee && `担当: ${n.assignee}`,
     n.due && `期限: ${n.due}`,
-    n.priority && `優先度: ${PRIORITY_LABEL[n.priority]}`,
+    level && `${level.name}: ${level.value}`,
   ]
     .filter(Boolean)
     .join(" / ");
