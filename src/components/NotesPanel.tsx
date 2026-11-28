@@ -27,6 +27,7 @@ import {
   type TaskKind,
 } from "../lib/noteMeta";
 import { locationLabel } from "../lib/noteViews";
+import { MathText } from "./MathText";
 import type { Note } from "../lib/notesFile";
 import { placeLabel, type PlaceOption, type PlaceTarget } from "../lib/place";
 import { sessionLabel, sessionOf, type SessionCount } from "../lib/session";
@@ -400,7 +401,7 @@ function NoteCard(props: {
             onDoubleClick={() => setEditing(true)}
             title="ダブルクリックで編集"
           >
-            {note.comment || <span className="text-dim">(コメントなし)</span>}
+            {note.comment ? <MathText text={note.comment} /> : <span className="text-dim">(コメントなし)</span>}
           </p>
         </>
       )}

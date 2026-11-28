@@ -782,3 +782,16 @@ body {
   outline-offset: -2px;
   background: rgb(47 109 179 / 0.08);
 }
+
+/* コメントの数式（MathText）。KaTeX の CSS は後から読み込まれるので、.math-display の下で上書きする */
+.math-display .katex-display {
+  margin: 0.25em 0;
+  /* 幅の広い数式は横にスクロールする（ノートの欄を広げない） */
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.math-error {
+  color: var(--color-warn);
+  text-decoration: underline dotted;
+  cursor: help;
+}
