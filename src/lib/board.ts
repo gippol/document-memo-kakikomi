@@ -5,7 +5,21 @@
  */
 import { nextDoneBy } from "./author";
 import { indentRest, oneLine, taskMeta } from "./minutes";
-import { dueLabel, formatDate, isOpen, isOverdue, nextDoneAt, priorityRank, PRIORITY_LABEL, type Priority } from "./noteMeta";
+import {
+  dueLabel,
+  formatDate,
+  hasTask,
+  isOpen,
+  isOverdue,
+  KIND_LABEL,
+  KINDS,
+  nextDoneAt,
+  priorityRank,
+  PRIORITY_LABEL,
+  TASK_KINDS,
+  type Priority,
+  type TaskKind,
+} from "./noteMeta";
 import { parseNotesFile, type Note, type NotesFile } from "./notesFile";
 
 /** バックエンドの list_all_notes が返すノートファイル 1 つ分 */
@@ -28,7 +42,7 @@ export interface FolderNote {
 }
 
 export interface BoardItem extends FolderNote {
-  kind: "action" | "question";
+  kind: TaskKind;
 }
 
 /** フォルダ内のノートを集めた結果 */
@@ -135,7 +149,7 @@ export function collectFolderNotes<T extends FolderNote>(
 export function collectBoard(entries: NotesFileEntry[], current: CurrentNotes | null): BoardData {
   return collectFolderNotes(entries, current, (i) => {
     const kind = i.note.kind;
-    if ((kind !== "action" && kind !== "question") || !isOpen({ kind, done: i.note.done })) return null;
+    if (!kind || !hasTask(kind) || !isOpen({ kind, done: i.note.done })) return null;
     return { ...i, kind };
   });
 }
@@ -260,7 +274,7 @@ export function boardMarkdown(groups: BoardGroup[], summary: BoardSummary, today
       const n = i.note;
       const meta = taskMeta(n, today);
       const text = indentRest(itemText(i), "  ");
-      out.push(`- [ ] ${i.kind === "question" ? "質問: " : ""}${text}${meta ? ` — ${meta}` : ""}（${sourceLabel(i)}）`);
+      out.push(`- [ ] ${KINDS[i.kind].task.listPrefix}${text}${meta ? ` — ${meta}` : ""}（${sourceLabel(i)}）`);
     }
   }
   return out.join("\n") + "\n";
@@ -268,7 +282,13 @@ export function boardMarkdown(groups: BoardGroup[], summary: BoardSummary, today
 
 // ---------- 種類での絞り込み（先生に聞くリスト = 質問だけ） ----------
 
-export type BoardKind = "all" | "action" | "question";
+/** 種類の呼び方（すべては「宿題・質問」） */
+export const BOARD_KIND_NAME: Record<BoardKind, string> = {
+  all: TASK_KINDS.map((k) => KIND_LABEL[k]).join("・"),
+  ...(Object.fromEntries(TASK_KINDS.map((k) => [k, KIND_LABEL[k]])) as Record<TaskKind, string>),
+};
+
+export type BoardKind = "all" | TaskKind;
 
 export function filterKind(items: BoardItem[], kind: BoardKind): BoardItem[] {
   return kind === "all" ? items : items.filter((i) => i.kind === kind);
@@ -276,9 +296,8 @@ export function filterKind(items: BoardItem[], kind: BoardKind): BoardItem[] {
 
 /** Markdown の見出し */
 export const BOARD_TITLE: Record<BoardKind, string> = {
-  all: "未完了の宿題・質問",
-  action: "未完了の宿題",
-  question: "未回答の質問",
+  all: `未完了の${BOARD_KIND_NAME.all}`,
+  ...(Object.fromEntries(TASK_KINDS.map((k) => [k, KINDS[k].task.openTitle])) as Record<TaskKind, string>),
 };
 
 // ---------- 完了・回答済みにする ----------
@@ -290,7 +309,7 @@ export const BOARD_TITLE: Record<BoardKind, string> = {
 export function setNoteDone(file: NotesFile, id: string, done: boolean, now: string, by?: string): { file: NotesFile; found: boolean } {
   let found = false;
   const notes = file.notes.map((n) => {
-    if (n.id !== id || (n.kind !== "action" && n.kind !== "question")) return n;
+    if (n.id !== id || !n.kind || !hasTask(n.kind)) return n;
     found = true;
     if (!!n.done === done) return n;
     return { ...n, done: done || undefined, doneAt: nextDoneAt(n, done, now), doneBy: nextDoneBy(n, done, by), updatedAt: now };

@@ -1,5 +1,5 @@
 import type { NoteView } from "../components/NotesPanel";
-import { daysLate, doneAtLabel, dueLabel, formatDate, PRIORITY_LABEL, type NoteKind, type Priority } from "./noteMeta";
+import { daysLate, doneAtLabel, dueLabel, formatDate, hasTask, KINDS, NOTE_KINDS, PRIORITY_LABEL, type NoteKind, type Priority } from "./noteMeta";
 import { kindOf, locationLabel, sortNoteViews } from "./noteViews";
 
 export interface MinutesOptions {
@@ -86,7 +86,7 @@ export function taskMeta(
 function taskLine(v: NoteView, kind: NoteKind, today: Date): string {
   const n = v.note;
   const meta = taskMeta(n, today);
-  const head = kind === "decision" ? "- " : `- [${n.done ? "x" : " "}] `;
+  const head = hasTask(kind) ? `- [${n.done ? "x" : " "}] ` : "- ";
   // 箇条書きの続きは 2 文字下げる（4 文字以上下げると Markdown ではコードブロックになる）
   const text = indentRest(body(v), "  ");
   return `${head}${text}${meta ? ` — ${meta}` : ""}（${sourceOf(v)}）`;
@@ -97,11 +97,11 @@ function quoteLine(v: NoteView, indent: string, opts: MinutesOptions): string[] 
   return [`${indent}> ${oneLine(v.note.anchor.quote)}`];
 }
 
-const SECTIONS: { kind: NoteKind; title: string }[] = [
-  { kind: "decision", title: "決定事項" },
-  { kind: "action", title: "宿題" },
-  { kind: "question", title: "質問" },
-];
+/** 先頭に集める節（決定事項・宿題・質問）。節の無い種類（メモ）は資料の見出しごとにまとめる */
+const SECTIONS = NOTE_KINDS.flatMap((kind) => {
+  const title = KINDS[kind].minutesTitle;
+  return title ? [{ kind, title }] : [];
+});
 
 /**
  * 資料に付けたノートから議事録の Markdown を作る。
@@ -130,7 +130,7 @@ export function buildMinutes(views: NoteView[], opts: MinutesOptions): string {
     }
   }
 
-  const memos = sorted.filter((v) => kindOf(v.note) === "memo");
+  const memos = sorted.filter((v) => !KINDS[kindOf(v.note)].minutesTitle);
   if (memos.length > 0) {
     out.push("", "## メモ");
     // 位置順のまま、見出しが同じものをまとめる（同じ見出しが離れて出てきたら、最初に出た所へ寄せる）

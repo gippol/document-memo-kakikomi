@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  BOARD_KIND_NAME,
+  BOARD_TITLE,
   boardMarkdown,
   collectBoard,
   dueAlert,
@@ -226,6 +228,13 @@ describe("種類での絞り込み・完了にする", () => {
     expect(undone.file.notes[0].doneBy).toBeUndefined();
     expect(setNoteDone(f, m.id, true, "x")).toEqual({ file: f, found: false });
     expect(setNoteDone(f, "none", true, "x").found).toBe(false);
+  });
+});
+
+describe("種類の呼び方", () => {
+  it("見出し（書き出すファイルの名前・Issue の題名）と種類の名前", () => {
+    expect(BOARD_TITLE).toEqual({ all: "未完了の宿題・質問", action: "未完了の宿題", question: "未回答の質問" });
+    expect(BOARD_KIND_NAME).toEqual({ all: "宿題・質問", action: "宿題", question: "質問" });
   });
 });
 

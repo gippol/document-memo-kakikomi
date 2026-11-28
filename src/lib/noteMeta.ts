@@ -5,20 +5,65 @@
 
 export type NoteKind = "memo" | "decision" | "action" | "question";
 
-export const NOTE_KINDS: NoteKind[] = ["memo", "decision", "action", "question"];
+/** 担当者・期限・優先度・完了状態を持てる種類 */
+export type TaskKind = "action" | "question";
 
-export const KIND_LABEL: Record<NoteKind, string> = {
-  memo: "メモ",
-  decision: "決定",
-  action: "宿題",
-  question: "質問",
+/** 担当者・期限・優先度・完了状態を持てる種類の決まり */
+interface TaskDef {
+  /** 完了状態の呼び方（宿題は「完了」、質問は「回答済み」） */
+  doneLabel: string;
+  /** 編集欄の担当者の見出し */
+  assigneeLabel: string;
+  /** 未完了のものの呼び方（ボードの見出し） */
+  openTitle: string;
+  /** チェックリスト（ボード・Issue 用 Markdown）で内容の前に付ける文字 */
+  listPrefix: string;
+}
+
+interface KindDef {
+  label: string;
+  /** コメント先頭の記法 `/決` などの `/` の後（小文字で書く） */
+  words: string[];
+  /** 議事録で先頭に集めるときの節の見出し。無い種類（メモ）は資料の見出しごとにまとめる */
+  minutesTitle?: string;
+  /** 宿題・質問の決まり（メモ・決定は無い） */
+  task?: TaskDef;
+}
+
+/**
+ * 種類ごとの決まり。種類を足すときはここに 1 行足す（並び順が編集欄のボタン・議事録の節の順）。
+ * 型で漏れを見つけられない所: 色（`index.css` の `::highlight(note-<種類>)`・`.cell-mark.kind-<種類>`）
+ */
+export const KINDS: Record<NoteKind, KindDef> & Record<TaskKind, { task: TaskDef }> = {
+  memo: { label: "メモ", words: ["メ", "メモ", "memo"] },
+  decision: { label: "決定", words: ["決", "決定", "決定事項", "d"], minutesTitle: "決定事項" },
+  action: {
+    label: "宿題",
+    words: ["宿", "宿題", "todo", "a"],
+    minutesTitle: "宿題",
+    task: { doneLabel: "完了", assigneeLabel: "担当", openTitle: "未完了の宿題", listPrefix: "" },
+  },
+  question: {
+    label: "質問",
+    words: ["質", "質問", "q"],
+    minutesTitle: "質問",
+    task: { doneLabel: "回答済み", assigneeLabel: "回答", openTitle: "未回答の質問", listPrefix: "質問: " },
+  },
 };
+
+export const NOTE_KINDS = Object.keys(KINDS) as NoteKind[];
+
+export const KIND_LABEL = Object.fromEntries(NOTE_KINDS.map((k) => [k, KINDS[k].label])) as Record<NoteKind, string>;
+
+/** 担当者・期限・完了状態を持てる種類か */
+export function hasTask(kind: NoteKind): kind is TaskKind {
+  return KINDS[kind].task !== undefined;
+}
+
+export const TASK_KINDS: TaskKind[] = NOTE_KINDS.filter(hasTask);
 
 /** 完了状態の表示（宿題は「完了」、質問は「回答済み」） */
-export const DONE_LABEL: Partial<Record<NoteKind, string>> = {
-  action: "完了",
-  question: "回答済み",
-};
+export const DONE_LABEL = Object.fromEntries(TASK_KINDS.map((k) => [k, KINDS[k].task.doneLabel])) as Record<TaskKind, string>;
 
 /** 宿題・質問の優先度。無いときは「なし」（並べ替えでは中と同じ扱い） */
 export type Priority = "high" | "medium" | "low";
@@ -56,11 +101,6 @@ export function isNoteKind(v: unknown): v is NoteKind {
   return typeof v === "string" && (NOTE_KINDS as string[]).includes(v);
 }
 
-/** 担当者・期限・完了状態を持てる種類か */
-export function hasTask(kind: NoteKind): boolean {
-  return kind === "action" || kind === "question";
-}
-
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isDueDate(v: unknown): v is string {
@@ -84,22 +124,7 @@ export function normalizeFields(f: NoteFields): NoteFields {
 
 // ---------- 会議中に素早く入力するための記法 ----------
 
-const KIND_WORDS: Record<string, NoteKind> = {
-  メ: "memo",
-  メモ: "memo",
-  memo: "memo",
-  決: "decision",
-  決定: "decision",
-  決定事項: "decision",
-  d: "decision",
-  宿: "action",
-  宿題: "action",
-  todo: "action",
-  a: "action",
-  質: "question",
-  質問: "question",
-  q: "question",
-};
+const KIND_WORDS: Record<string, NoteKind> = Object.fromEntries(NOTE_KINDS.flatMap((k) => KINDS[k].words.map((w) => [w, k])));
 
 const PRIORITY_WORDS: Record<string, Priority> = {
   高: "high",
