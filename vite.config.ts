@@ -48,9 +48,23 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+/**
+ * KaTeX の CSS のフォントを woff2 だけにする（WebView2 は woff2 を読むので、woff・ttf を同梱しない）
+ */
+function katexWoff2Only(): Plugin {
+  return {
+    name: "katex-woff2-only",
+    enforce: "pre",
+    transform(code, id) {
+      if (!/[\\/]katex[\\/]dist[\\/]katex\.css$/.test(id.split("?")[0])) return;
+      return code.replace(/,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\("[^"]*"\)/g, "");
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), tailwindcss(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), pdfjsAssets(), katexWoff2Only()],
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
