@@ -1,9 +1,9 @@
 /**
- * ノートの種類（決定事項・宿題・質問・リスク・メモ）と、宿題・質問・リスクの担当者・期限・優先度（リスクは影響）・完了状態。
+ * ノートの種類（決定事項・宿題・質問・リスク・暗記・メモ）と、宿題・質問・リスクの担当者・期限・優先度（リスクは影響）・完了状態。
  * ノートファイルでは任意のフィールドで、無いノートは「メモ」として扱う（古い版のアプリでも読める）。
  */
 
-export type NoteKind = "memo" | "decision" | "action" | "question" | "risk";
+export type NoteKind = "memo" | "decision" | "action" | "question" | "risk" | "memorize";
 
 /** 担当者・期限・優先度（リスクは影響）・完了状態を持てる種類 */
 export type TaskKind = "action" | "question" | "risk";
@@ -88,6 +88,8 @@ export const KINDS: Record<NoteKind, KindDef> & Record<TaskKind, { task: TaskDef
       needsAssignee: true,
     },
   },
+  /** 覚える語句。赤シート（暗記だけ隠す）で隠す */
+  memorize: { label: "暗記", words: ["暗", "暗記", "memorize"], minutesTitle: "暗記" },
 };
 
 export const NOTE_KINDS = Object.keys(KINDS) as NoteKind[];

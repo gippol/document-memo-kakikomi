@@ -141,7 +141,7 @@ export function filterNoteViews(views: NoteView[], filter: NoteFilter): NoteView
 
 /** 絞り込みボタンに出す件数 */
 export function countByFilter(views: NoteView[]): Record<NoteFilter, number> {
-  const c: Record<NoteFilter, number> = { all: views.length, open: 0, memo: 0, decision: 0, action: 0, question: 0, risk: 0 };
+  const c: Record<NoteFilter, number> = { all: views.length, open: 0, memo: 0, decision: 0, action: 0, question: 0, risk: 0, memorize: 0 };
   for (const v of views) {
     const kind = kindOf(v.note);
     c[kind]++;
@@ -150,18 +150,19 @@ export function countByFilter(views: NoteView[]): Record<NoteFilter, number> {
   return c;
 }
 
-export function textHighlights(views: NoteView[]): HighlightSpec[] {
+/** hidden: 赤シートで隠すノート */
+export function textHighlights(views: NoteView[], hidden: (n: Note) => boolean = () => false): HighlightSpec[] {
   return views.flatMap((v) =>
     v.target?.kind === "text"
-      ? [{ id: v.note.id, start: v.target.start, end: v.target.end, stale: v.status === "fuzzy", kind: kindOf(v.note) }]
+      ? [{ id: v.note.id, start: v.target.start, end: v.target.end, stale: v.status === "fuzzy", kind: kindOf(v.note), hidden: hidden(v.note) }]
       : [],
   );
 }
 
-export function cellHighlights(views: NoteView[]): CellHighlight[] {
+export function cellHighlights(views: NoteView[], hidden: (n: Note) => boolean = () => false): CellHighlight[] {
   return views.flatMap((v) =>
     v.target?.kind === "cell"
-      ? [{ id: v.note.id, sheet: v.target.sheet, range: v.target.range, stale: v.status === "fuzzy", kind: kindOf(v.note) }]
+      ? [{ id: v.note.id, sheet: v.target.sheet, range: v.target.range, stale: v.status === "fuzzy", kind: kindOf(v.note), hidden: hidden(v.note) }]
       : [],
   );
 }

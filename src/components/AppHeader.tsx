@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import type { SaveState } from "../hooks/useNotesStore";
 import type { Layout } from "../hooks/usePaneLayout";
+import type { useRedSheet } from "../hooks/useRedSheet";
 import { NOTES_SUFFIX } from "../lib/notesFile";
+import { RED_SHEET_LABEL } from "../lib/redSheet";
 
 const SAVE_LABEL: Record<SaveState, string> = {
   none: "NOTES: ---",
@@ -11,7 +13,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
   error: "NOTES: ERR",
 };
 
-/** 上端のヘッダー: ファイル一覧・配置の切り替え、フォルダ、ボード、開いている資料、書いた人、保存の状態 */
+/** 上端のヘッダー: ファイル一覧・配置の切り替え、フォルダ、ボード、開いている資料、赤シート、書いた人、保存の状態 */
 export function AppHeader(props: {
   root: string;
   currentPath: string | null;
@@ -27,6 +29,8 @@ export function AppHeader(props: {
   saveError: string | null;
   /** ノートファイルがあるか（無ければ最初のノートを追加したときに作る） */
   hasNotesFile: boolean;
+  /** 赤シート（資料を開いているときだけ） */
+  redSheet: ReturnType<typeof useRedSheet> | null;
 }) {
   const { root, currentPath, saveState } = props;
   const rootName = root.split(/[\\/]/).filter(Boolean).pop();
@@ -46,6 +50,7 @@ export function AppHeader(props: {
       </button>
       <span className="truncate text-bright">{currentPath ?? "--"}</span>
       <span className="ml-auto" />
+      {props.redSheet && <RedSheetControls sheet={props.redSheet} />}
       {props.author}
       {currentPath && (
         <span
@@ -56,5 +61,32 @@ export function AppHeader(props: {
         </span>
       )}
     </header>
+  );
+}
+
+/** 赤シートの切り替え。入れると、隠すもの（全部 / 暗記だけ）と、見せたものを隠し直すボタンが出る */
+function RedSheetControls({ sheet }: { sheet: ReturnType<typeof useRedSheet> }) {
+  const on = sheet.mode !== "off";
+  return (
+    <span className="flex shrink-0 items-center gap-1">
+      <button
+        onClick={() => sheet.setMode(on ? "off" : "all")}
+        className={`btn ${on ? "on" : ""}`}
+        title="ノートを付けた文言を赤で隠します。資料の文言かノートの引用をクリックすると見えます（もう一度で隠す）"
+      >
+        赤シート
+      </button>
+      {on &&
+        (["all", "memorize"] as const).map((m) => (
+          <button key={m} onClick={() => sheet.setMode(m)} className={`btn ${sheet.mode === m ? "on" : ""}`}>
+            {RED_SHEET_LABEL[m]}
+          </button>
+        ))}
+      {on && sheet.revealedCount > 0 && (
+        <button onClick={sheet.hideAll} className="btn" title="クリックで見せた文言をすべて隠し直します">
+          隠し直す {sheet.revealedCount}
+        </button>
+      )}
+    </span>
   );
 }

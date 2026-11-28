@@ -96,6 +96,9 @@ interface Props {
   undo: { label: string } | null;
   onUndo(): void;
   onDismissUndo(): void;
+  /** 赤シートで隠しているノートか / 見せる・隠すを切り替える（対象でなければ何もしない） */
+  isHidden(note: Note): boolean;
+  onToggleSheet(note: Note): void;
 }
 
 const STATUS_TAG: Record<AnchorStatus, { label: string; title: string } | null> = {
@@ -112,6 +115,7 @@ export const KIND_STYLE: Record<NoteKind, string> = {
   action: "text-accent",
   question: "text-[#b9d7f2]",
   risk: "text-warn",
+  memorize: "text-[#f2a69b]",
 };
 
 /** 優先度の文字色（高は目立たせ、低は控えめに） */
@@ -288,8 +292,25 @@ function PlaceDraft(props: {
   );
 }
 
-function Quote({ text }: { text: string }) {
-  return <div className="mt-1 line-clamp-3 whitespace-pre-line border-l-2 border-accent/70 pl-[1ch] text-dim">{text}</div>;
+/** 引用した文言。赤シートで隠しているときは赤い帯（クリックで見る）。見せているものはクリックで隠し直せる */
+function Quote({ text, hidden = false, onToggleSheet }: { text: string; hidden?: boolean; onToggleSheet?(): void }) {
+  if (hidden) {
+    return (
+      <button
+        type="button"
+        onClick={onToggleSheet}
+        className="mt-1 block w-full border-l-2 border-sheet pl-[1ch] text-left"
+        title="赤シートで隠しています。クリックで見る"
+      >
+        <span className="inline-block h-[1.2em] w-full max-w-[24ch] bg-sheet align-middle" />
+      </button>
+    );
+  }
+  return (
+    <div className="mt-1 line-clamp-3 whitespace-pre-line border-l-2 border-accent/70 pl-[1ch] text-dim" onClick={onToggleSheet}>
+      {text}
+    </div>
+  );
 }
 
 /** 宿題・質問・リスクの状態・担当者・期限 */
@@ -338,6 +359,9 @@ function NoteCard(props: {
   onReattach(): void;
   onPickSupersede(): void;
   onClearSupersede(): void;
+  /** 赤シートで引用を隠す */
+  hidden: boolean;
+  onToggleSheet(): void;
 }) {
   const { view, active } = props;
   const { note } = view;
@@ -381,7 +405,11 @@ function NoteCard(props: {
           § {view.heading}
         </div>
       )}
-      {view.place ? <PlaceLine place={view.place} /> : <Quote text={note.anchor.quote} />}
+      {view.place ? (
+        <PlaceLine place={view.place} />
+      ) : (
+        <Quote text={note.anchor.quote} hidden={props.hidden} onToggleSheet={props.onToggleSheet} />
+      )}
 
       {editing ? (
         <NoteEditor
@@ -585,6 +613,8 @@ export function NotesPanel(props: Props) {
               onReattach={() => props.onReattach(v.note.id)}
               onPickSupersede={() => props.onPickSupersede(v.note.id)}
               onClearSupersede={() => props.onClearSupersede(v.note.id)}
+              hidden={props.isHidden(v.note)}
+              onToggleSheet={() => props.onToggleSheet(v.note)}
             />
           </Fragment>
         ))}
