@@ -2,6 +2,8 @@
 
 PowerPoint にノートを付ける仕組みのメモ。スライドの見た目の再現は TASKS 45。
 
+.pptx の中身から画面に描くまでを例で追う解説は [`pptx-rendering.md`](pptx-rendering.md)。
+
 ## 方針
 
 .pptx の XML を読んで HTML にする（`src/lib/pptx.ts`）。PDF のように画像にはせず、文字は DOM の文字のまま選べるようにする。
