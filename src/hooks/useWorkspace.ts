@@ -200,6 +200,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   useEffect(() => {
     const last = lsGet(LS_KEYS.lastRoot);
     if (last) void openFolder(last);
+    // 起動時に 1 回だけ（openFolder が作り直されても開き直さない）
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

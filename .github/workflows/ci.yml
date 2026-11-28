@@ -29,3 +29,5 @@ jobs:
         run: npm test
       - name: 型検査
         run: npx tsc --noEmit -p .
+      - name: ESLint
+        run: npm run lint
