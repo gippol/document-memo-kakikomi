@@ -4,7 +4,11 @@ import {
   daysLate,
   doneAtLabel,
   fieldsPatch,
+  hasTask,
   isOverdue,
+  KINDS,
+  NOTE_KINDS,
+  TASK_KINDS,
   nextDoneAt,
   normalizeFields,
   parseDue,
@@ -15,6 +19,27 @@ import {
 
 const TODAY = new Date(2026, 10, 23); // 2026-11-23
 const memo = (comment: string): NoteFields => ({ kind: "memo", comment });
+
+describe("種類の表", () => {
+  it("宿題・質問の決まりがあるのは TaskKind の種類だけ", () => {
+    expect(TASK_KINDS).toEqual(["action", "question"]);
+    expect(NOTE_KINDS.filter((k) => KINDS[k].task !== undefined)).toEqual(TASK_KINDS);
+    expect(hasTask("memo")).toBe(false);
+    expect(hasTask("decision")).toBe(false);
+  });
+
+  it("記法の語は種類どうしでかぶらず、小文字で書く", () => {
+    const words = NOTE_KINDS.flatMap((k) => KINDS[k].words);
+    expect(new Set(words).size).toBe(words.length);
+    for (const w of words) expect(w).toBe(w.toLowerCase());
+  });
+
+  it("表の記法で種類を読み取れる", () => {
+    for (const k of NOTE_KINDS) {
+      for (const w of KINDS[k].words) expect(applyShorthand(memo(`/${w} 内容`), TODAY).kind).toBe(k);
+    }
+  });
+});
 
 describe("parseDue", () => {
   it("月/日は今年（半年以上前になるなら来年）", () => {

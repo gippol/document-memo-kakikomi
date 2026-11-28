@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../lib/api";
 import {
+  BOARD_KIND_NAME,
   BOARD_TITLE,
   boardMarkdown,
   filterBoard,
@@ -41,13 +42,18 @@ const FILTER_LABEL: Record<BoardFilter, string> = {
 
 const FILTERS: BoardFilter[] = ["all", "overdue", "thisWeek", "unassigned"];
 
-const KIND_NAME: Record<BoardKind, string> = { all: "宿題・質問", action: "宿題", question: "質問" };
+/** 種類の切り替えのボタンの説明 */
+const KIND_HINT: Record<BoardKind, string> = {
+  all: "未完了の宿題と未回答の質問",
+  action: "未完了の宿題だけ",
+  question: "未回答の質問だけ（先生・担当者に聞くリスト）",
+};
 
-const KINDS: [BoardKind, string, string][] = [
-  ["all", "すべて", "未完了の宿題と未回答の質問"],
-  ["action", "宿題", "未完了の宿題だけ"],
-  ["question", "質問", "未回答の質問だけ（先生・担当者に聞くリスト）"],
-];
+const KINDS: [BoardKind, string, string][] = (Object.keys(KIND_HINT) as BoardKind[]).map((k) => [
+  k,
+  k === "all" ? "すべて" : BOARD_KIND_NAME[k],
+  KIND_HINT[k],
+]);
 
 /**
  * フォルダ全体の未完了の宿題・未回答の質問のボード。
@@ -141,7 +147,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
         {!data && <p className="text-dim">読み込み中...</p>}
         {data && groups.length === 0 && (
           <p className="text-dim">
-            {filter === "all" ? `${BOARD_TITLE[kind]}はありません` : `${FILTER_LABEL[filter]}の${KIND_NAME[kind]}はありません`}
+            {filter === "all" ? `${BOARD_TITLE[kind]}はありません` : `${FILTER_LABEL[filter]}の${BOARD_KIND_NAME[kind]}はありません`}
           </p>
         )}
         {groups.map((g) => (
@@ -236,7 +242,7 @@ function TaskRow({
   const n = item.note;
   const overdue = !!n.due && n.due < todayStr;
   const unassigned = isUnassigned(item);
-  const doneLabel = DONE_LABEL[item.kind] ?? "完了";
+  const doneLabel = DONE_LABEL[item.kind];
   return (
     <BoardRow
       item={item}

@@ -12,6 +12,7 @@ import {
   hasTask,
   isOverdue,
   KIND_LABEL,
+  KINDS,
   NOTE_KINDS,
   normalizeFields,
   PRIORITIES,
@@ -19,6 +20,7 @@ import {
   type NoteFields,
   type NoteKind,
   type Priority,
+  type TaskKind,
 } from "../lib/noteMeta";
 import { locationLabel } from "../lib/noteViews";
 import type { Note } from "../lib/notesFile";
@@ -113,11 +115,10 @@ export const PRIORITY_STYLE: Record<Priority, string> = {
   low: "text-dim",
 };
 
+/** 種類での絞り込み（メモは種類の付いたものの後） */
 const FILTERS: [NoteFilter, string][] = [
   ["all", "全部"],
-  ["decision", KIND_LABEL.decision],
-  ["action", KIND_LABEL.action],
-  ["question", KIND_LABEL.question],
+  ...NOTE_KINDS.filter((k) => k !== "memo").map((k): [NoteFilter, string] => [k, KIND_LABEL[k]]),
   ["memo", KIND_LABEL.memo],
   ["open", "未完了"],
 ];
@@ -201,7 +202,7 @@ function NoteEditor(props: {
       {hasTask(fields.kind) && (
         <div className="flex flex-wrap items-center gap-x-[2ch] gap-y-1">
           <label className="flex items-center gap-1 text-dim">
-            {fields.kind === "question" ? "回答" : "担当"}
+            {KINDS[fields.kind].task.assigneeLabel}
             <input
               value={fields.assignee ?? ""}
               onChange={(e) => set({ assignee: e.target.value })}
@@ -284,7 +285,7 @@ function Quote({ text }: { text: string }) {
 }
 
 /** 宿題・質問の状態・担当者・期限 */
-function TaskLine({ note, kind }: { note: Note; kind: NoteKind }) {
+function TaskLine({ note, kind }: { note: Note; kind: TaskKind }) {
   const today = new Date();
   const overdue = isOverdue({ ...note, kind }, today);
   const dueToday = !note.done && note.due === formatDate(today);

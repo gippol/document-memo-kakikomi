@@ -6,7 +6,7 @@
  */
 import { itemText, sourceLabel, type BoardGroup, type BoardItem } from "./board";
 import { indentRest, oneLine } from "./minutes";
-import { formatDate, KIND_LABEL, PRIORITY_LABEL } from "./noteMeta";
+import { formatDate, KIND_LABEL, KINDS, PRIORITY_LABEL } from "./noteMeta";
 
 // ---------- CSV ----------
 
@@ -74,7 +74,7 @@ function issueLine(i: BoardItem): string[] {
     .filter(Boolean)
     .join(" / ");
   const out = [
-    `- [ ] ${i.kind === "question" ? "質問: " : ""}${indentRest(itemText(i), "  ")}`,
+    `- [ ] ${KINDS[i.kind].task.listPrefix}${indentRest(itemText(i), "  ")}`,
     ...(meta ? [`  - ${meta}`] : []),
     `  - 出典: ${sourceLabel(i)}${i.docExists ? "" : "（資料なし）"}`,
   ];
