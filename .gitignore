@@ -28,3 +28,8 @@ vendor/*
 # samples/ で試しに付けたノート（競合時の退避ファイルも）
 samples/**/*.notes.json
 samples/**/*.notes.conflict-*.json
+
+#ios,androidは使用しない
+
+src-tauri/icons/android/
+src-tauri/icons/ios/
