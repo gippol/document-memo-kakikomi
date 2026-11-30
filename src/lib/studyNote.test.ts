@@ -82,6 +82,38 @@ describe("buildStudyNote", () => {
     expect(md).toContain("- 垂直 ⇔ 内積 0（p.4）\n  > 2つのベクトルが垂直であるための条件");
   });
 
+  it("穴埋めでは大事なところ・質問の引用も出さない", () => {
+    const md = buildStudyNote(sample(), { ...opts, blanks: true, includeQuotes: true });
+    expect(md).not.toContain(">");
+  });
+
+  it("コメントの無い暗記の穴埋めは、資料の前後の文言を手がかりにする", () => {
+    const v = view({ kind: "memorize", quote: "垂直" }, { heading: "1. 内積", page: 3 });
+    Object.assign(v.note.anchor, { prefix: "2つのベクトルが", suffix: "であるための条件" });
+    expect(buildStudyNote([v], { ...opts, blanks: true })).toContain("- (1) …2つのベクトルが（　　　）であるための条件…（p.3）");
+  });
+
+  it("全体メモの暗記も穴埋めでは隠し、答えに回す", () => {
+    const v = view(
+      { kind: "memorize", comment: "内積の公式", anchor: { type: "place", scope: "heading", heading: "1. 内積", quote: "1. 内積", sourceSha256: "x" } },
+      { heading: "1. 内積", place: { scope: "heading", heading: "1. 内積" } },
+    );
+    const md = buildStudyNote([v], { ...opts, blanks: true });
+    expect(md).toContain("- (1) （　　　）");
+    expect(md).toContain("## 答え\n\n1. 内積の公式");
+  });
+
+  it("覚える文言は長くても省略せず、Markdown の記号を打ち消す", () => {
+    const long = "あ".repeat(150);
+    expect(buildStudyNote([view({ kind: "memorize", quote: long })], opts)).toContain(`**${long}**`);
+    expect(buildStudyNote([view({ kind: "memorize", quote: "a*b = b*a" })], opts)).toContain(String.raw`**a\*b = b\*a**`);
+  });
+
+  it("宿題・リスクは済んだかを示す", () => {
+    const md = buildStudyNote([view({ kind: "action", comment: "問題集 p.30", done: true }, { page: 6 })], opts);
+    expect(md).toContain("- [x] 【宿題】問題集 p.30 — 完了（p.6）");
+  });
+
   it("ノートが無ければその旨を書く", () => {
     expect(buildStudyNote([], opts)).toContain("（ノートなし）");
   });

@@ -1,6 +1,7 @@
 import type { NoteView } from "../components/NotesPanel";
-import { formatDate, KINDS, type NoteKind } from "./noteMeta";
+import { DONE_LABEL, formatDate, hasTask, KINDS, type NoteKind } from "./noteMeta";
 import { body, groupOf, indentRest, oneLine } from "./minutes";
+import type { Anchor } from "./notesFile";
 import { kindOf, locationLabel, sortNoteViews } from "./noteViews";
 
 export interface StudyNoteOptions {
@@ -17,6 +18,13 @@ export interface StudyNoteOptions {
 }
 
 const BLANK = "（　　　）";
+/** 穴埋めの前後に添える資料の文言の長さ（コメントが無いときの手がかり） */
+const CONTEXT_MAX = 20;
+
+/** 太字の中で強調・コードとして読まれる文字を打ち消す */
+export function escapeMd(text: string): string {
+  return text.replace(/([\\`*_[\]<>])/g, "\\$1");
+}
 
 /** まとめノートの節。覚えること＝暗記、わからなかったこと＝質問、ほかの種類は大事なところ */
 type Section = "memorize" | "important" | "question";
@@ -47,9 +55,9 @@ function locSuffix(v: NoteView): string {
   return loc ? `（${loc}）` : "";
 }
 
-/** 引用の行。文言の無い全体メモ・コメントが空（本文が引用）のノートには付けない */
+/** 引用の行。文言の無い全体メモ・コメントが空（本文が引用）のノートには付けない。穴埋めのときは答えが見えないよう付けない */
 function quoteLines(v: NoteView, opts: StudyNoteOptions): string[] {
-  if (!opts.includeQuotes || !v.note.comment.trim() || v.place) return [];
+  if (!opts.includeQuotes || opts.blanks || !v.note.comment.trim() || v.place) return [];
   return [`  > ${oneLine(v.note.anchor.quote)}`];
 }
 
@@ -96,15 +104,21 @@ function itemLines(v: NoteView, section: Section, opts: StudyNoteOptions, answer
   const loc = locSuffix(v);
 
   if (section === "memorize") {
-    // 文言の無い全体メモは、コメントそのものが覚えること
-    if (v.place) return [`- ${indentRest(body(v), "  ")}`];
-    const quote = oneLine(n.anchor.quote);
-    if (opts.blanks) {
-      const no = answers.length + 1;
-      answers.push(`${no}. ${quote}`);
-      return [`- (${no}) ${comment ? `${indentRest(comment, "  ")} → ` : ""}${BLANK}${loc}`];
+    // 文言の無い全体メモは、コメントそのものが覚えること（穴埋めでは単元の見出しを手がかりに丸ごと隠す）
+    if (v.place) {
+      if (!opts.blanks) return [`- ${indentRest(body(v), "  ")}`];
+      answers.push(`${answers.length + 1}. ${indentRest(body(v), "   ")}`);
+      return [`- (${answers.length}) ${BLANK}`];
     }
-    return [`- ${comment ? `${indentRest(comment, "  ")} → ` : ""}**${quote}**${loc}`];
+    // 答えは省略しない（途中で切ると覚える内容が欠ける）
+    const quote = oneLine(n.anchor.quote, Infinity);
+    if (opts.blanks) {
+      answers.push(`${answers.length + 1}. ${quote}`);
+      // コメントが無ければ、資料の前後の文言を手がかりにする
+      const hint = comment ? `${indentRest(comment, "  ")} → ${BLANK}` : cloze(n.anchor);
+      return [`- (${answers.length}) ${hint}${loc}`];
+    }
+    return [`- ${comment ? `${indentRest(comment, "  ")} → ` : ""}**${escapeMd(quote)}**${loc}`];
   }
 
   if (section === "question") {
@@ -112,10 +126,20 @@ function itemLines(v: NoteView, section: Section, opts: StudyNoteOptions, answer
     return [`- [${n.done ? "x" : " "}] ${indentRest(body(v), "  ")}${answered}${loc}`, ...quoteLines(v, opts)];
   }
 
-  // メモ以外の種類（決定・宿題・リスク）は種類を添える
+  // メモ以外の種類（決定・宿題・リスク）は種類を添える。宿題・リスクは済んだかも示す
   const kind = kindOf(n);
   const label = kind === "memo" ? "" : `【${KINDS[kind].label}】`;
-  return [`- ${label}${indentRest(body(v), "  ")}${loc}`, ...quoteLines(v, opts)];
+  const check = hasTask(kind) ? `[${n.done ? "x" : " "}] ` : "";
+  const done = hasTask(kind) && n.done ? ` — ${DONE_LABEL[kind]}` : "";
+  return [`- ${check}${label}${indentRest(body(v), "  ")}${done}${loc}`, ...quoteLines(v, opts)];
+}
+
+/** 前後の文言で挟んだ穴埋め（例: `…ベクトルが` + 穴 + `であるための…`） */
+function cloze(anchor: Anchor): string {
+  // Excel のセルなど前後の文言を持たないアンカーは、穴だけにする
+  const before = "prefix" in anchor ? oneLine(anchor.prefix, Infinity).slice(-CONTEXT_MAX) : "";
+  const after = "suffix" in anchor ? oneLine(anchor.suffix, Infinity).slice(0, CONTEXT_MAX) : "";
+  return `${before ? `…${before}` : ""}${BLANK}${after ? `${after}…` : ""}`;
 }
 
 /** 書き出すファイル名の候補（例: 数B_ベクトル.pdf と 2026-12-01 → 数B_ベクトル_まとめ_2026-12-01.md） */

@@ -91,7 +91,13 @@ export function MinutesDialog({ root, docPath, views, session: initialSession, m
             <SessionSelect sessions={sessions} value={session} onChange={setSession} total={snapshot.length} />
           )}
           <label className="flex items-center gap-1 text-dim">
-            <input type="checkbox" checked={includeQuotes} onChange={(e) => setIncludeQuotes(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={includeQuotes}
+              // 穴埋めでは答えが見えないよう引用を出さない
+              disabled={mode === "study" && blanks}
+              onChange={(e) => setIncludeQuotes(e.target.checked)}
+            />
             資料の引用を含める
           </label>
           {mode === "study" && (
