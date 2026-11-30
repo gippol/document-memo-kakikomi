@@ -1,8 +1,8 @@
 import type { NoteView } from "../components/NotesPanel";
 import { DONE_LABEL, formatDate, hasTask, KINDS, type NoteKind } from "./noteMeta";
 import { body, groupOf, indentRest, oneLine } from "./minutes";
-import type { Anchor } from "./notesFile";
 import { kindOf, locationLabel, sortNoteViews } from "./noteViews";
+import { BLANK, cloze } from "./review";
 
 export interface StudyNoteOptions {
   /** 資料のパス（フォルダからの相対パス） */
@@ -17,9 +17,6 @@ export interface StudyNoteOptions {
   blanks: boolean;
 }
 
-const BLANK = "（　　　）";
-/** 穴埋めの前後に添える資料の文言の長さ（コメントが無いときの手がかり） */
-const CONTEXT_MAX = 20;
 
 /** 太字の中で強調・コードとして読まれる文字を打ち消す */
 export function escapeMd(text: string): string {
@@ -134,13 +131,6 @@ function itemLines(v: NoteView, section: Section, opts: StudyNoteOptions, answer
   return [`- ${check}${label}${indentRest(body(v), "  ")}${done}${loc}`, ...quoteLines(v, opts)];
 }
 
-/** 前後の文言で挟んだ穴埋め（例: `…ベクトルが` + 穴 + `であるための…`） */
-function cloze(anchor: Anchor): string {
-  // Excel のセルなど前後の文言を持たないアンカーは、穴だけにする
-  const before = "prefix" in anchor ? oneLine(anchor.prefix, Infinity).slice(-CONTEXT_MAX) : "";
-  const after = "suffix" in anchor ? oneLine(anchor.suffix, Infinity).slice(0, CONTEXT_MAX) : "";
-  return `${before ? `…${before}` : ""}${BLANK}${after ? `${after}…` : ""}`;
-}
 
 /** 書き出すファイル名の候補（例: 数B_ベクトル.pdf と 2026-12-01 → 数B_ベクトル_まとめ_2026-12-01.md） */
 export function studyNoteFileName(docPath: string, date: string): string {
