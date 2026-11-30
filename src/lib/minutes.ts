@@ -34,13 +34,13 @@ export function indentRest(text: string, indent: string): string {
 }
 
 /** コメントが空ならノートを付けた文言を本文にする（全体メモは文言が無い） */
-function body(v: NoteView): string {
+export function body(v: NoteView): string {
   if (v.note.comment.trim()) return v.note.comment;
   return v.place ? "（コメントなし）" : `「${oneLine(v.note.anchor.quote)}」`;
 }
 
 /** 議題ごとにまとめるときの見出し（Excel はシート、PowerPoint はスライド、PDF はページ） */
-function groupOf(v: NoteView): string {
+export function groupOf(v: NoteView): string {
   if (v.status === "orphaned") return LOST;
   if (v.place?.scope === "doc") return WHOLE_DOC;
   if (v.place?.scope === "sheet") return v.place.sheet ?? NO_HEADING;

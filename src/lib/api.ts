@@ -76,8 +76,8 @@ export const api = {
    * 議事録の Markdown を保存する。保存先は Rust 側で出す保存ダイアログで選ぶ（既定は資料と同じフォルダ）。
    * 保存したファイルのパスを返す（キャンセルしたら null）
    */
-  saveMinutes: (root: string, rel: string, fileName: string, content: string) =>
-    invoke<string | null>("save_minutes", { root, rel, fileName, content }),
+  saveMinutes: (root: string, rel: string, fileName: string, content: string, kind: "minutes" | "study" = "minutes") =>
+    invoke<string | null>("save_minutes", { root, rel, fileName, content, kind }),
   /**
    * フォルダ全体の宿題・質問の書き出し（csv: CSV / issue: Issue 用 Markdown）を保存する。
    * 保存先は Rust 側で出す保存ダイアログで選ぶ（既定は資料フォルダ）。保存したファイルのパスを返す（キャンセルしたら null）

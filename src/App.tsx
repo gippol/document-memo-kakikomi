@@ -5,7 +5,7 @@ import { AuthorSetting } from "./components/AuthorSetting";
 import { Banners } from "./components/Banners";
 import { FileTree } from "./components/FileTree";
 import { FolderBoard, type BoardTab, type PickSupersede } from "./components/FolderBoard";
-import { MinutesDialog } from "./components/MinutesDialog";
+import { type ExportMode, MinutesDialog } from "./components/MinutesDialog";
 import { NotesPanel, type NoteTarget, type NoteView } from "./components/NotesPanel";
 import { OrphanNotes } from "./components/OrphanNotes";
 import { SheetViewer, type SheetViewerHandle } from "./components/SheetViewer";
@@ -37,7 +37,7 @@ type Draft = DocSelection | { kind: "place"; quote: ""; places: PlaceOption[] };
 export default function App() {
   const [selection, setSelection] = useState<DocSelection | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [minutesOpen, setMinutesOpen] = useState(false);
+  const [exportMode, setExportMode] = useState<ExportMode | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const [boardTab, setBoardTab] = useState<BoardTab>("tasks");
   /** 置き換え元を選んでいる決定（開いている資料のノート ID） */
@@ -291,7 +291,7 @@ export default function App() {
     );
 
   useShortcuts({
-    enabled: !minutesOpen && !boardOpen && !supersedeFor,
+    enabled: !exportMode && !boardOpen && !supersedeFor,
     canUndo: undo.canUndo,
     onUndo: undo.undo,
     onAddNote: startDraft,
@@ -413,7 +413,8 @@ export default function App() {
                 sessions={list.sessions}
                 session={list.session}
                 onSession={list.setSession}
-                onExportMinutes={() => setMinutesOpen(true)}
+                onExportMinutes={() => setExportMode("minutes")}
+                onExportStudyNote={() => setExportMode("study")}
                 onAddFromSelection={startDraft}
                 onAddPlace={startPlaceDraft}
                 canAddPlace={canEdit}
@@ -472,8 +473,15 @@ export default function App() {
         />
       )}
 
-      {minutesOpen && currentPath && (
-        <MinutesDialog root={root} docPath={currentPath} views={views} session={list.session} onClose={() => setMinutesOpen(false)} />
+      {exportMode && currentPath && (
+        <MinutesDialog
+          root={root}
+          docPath={currentPath}
+          views={views}
+          session={list.session}
+          mode={exportMode}
+          onClose={() => setExportMode(null)}
+        />
       )}
     </div>
   );

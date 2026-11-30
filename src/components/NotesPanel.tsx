@@ -77,6 +77,8 @@ interface Props {
   session: string | null;
   onSession(s: string | null): void;
   onExportMinutes(): void;
+  /** 勉強用のまとめノートを書き出す */
+  onExportStudyNote(): void;
   onAddFromSelection(): void;
   onAddPlace(): void;
   canAddPlace: boolean;
@@ -534,6 +536,14 @@ export function NotesPanel(props: Props) {
           title="ノートから議事録（Markdown）を作り、コピー・保存します"
         >
           議事録
+        </button>
+        <button
+          onClick={props.onExportStudyNote}
+          disabled={counts.all === 0}
+          className="btn"
+          title="単元ごとに覚えること・大事なところ・わからなかったことをまとめた Markdown を作り、コピー・保存します"
+        >
+          まとめ
         </button>
         <span className="ml-[1ch] text-dim">sort:</span>
         {(

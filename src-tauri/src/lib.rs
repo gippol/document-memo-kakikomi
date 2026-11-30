@@ -475,6 +475,13 @@ const MINUTES_FORMAT: ExportFormat = ExportFormat {
     ext_error: "議事録は .md（または .txt）で保存してください",
 };
 
+const STUDY_NOTE_FORMAT: ExportFormat = ExportFormat {
+    title: "まとめノートを保存",
+    filter: "Markdown",
+    exts: &["md", "markdown", "txt"],
+    ext_error: "まとめノートは .md（または .txt）で保存してください",
+};
+
 /// 宿題・質問ボードの書き出し（`save_export` の format）
 fn board_export_format(format: &str) -> Result<ExportFormat, String> {
     match format {
@@ -543,7 +550,7 @@ fn save_with_dialog(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// 議事録の Markdown を、保存ダイアログで選んだ場所に書き出す（既定は資料と同じフォルダ）。
+/// 議事録（kind が "study" ならまとめノート）の Markdown を、保存ダイアログで選んだ場所に書き出す（既定は資料と同じフォルダ）。
 #[tauri::command]
 async fn save_minutes(
     app: AppHandle,
@@ -553,11 +560,17 @@ async fn save_minutes(
     rel: String,
     file_name: String,
     content: String,
+    kind: Option<String>,
 ) -> Result<Option<String>, String> {
+    let format = match kind.as_deref() {
+        None | Some("minutes") => &MINUTES_FORMAT,
+        Some("study") => &STUDY_NOTE_FORMAT,
+        Some(k) => return Err(format!("書き出しの種類が不正です: {k}")),
+    };
     let (root_path, canon) = checked_root(&state, &root)?;
     let source = resolve_existing(&root_path, &canon, &rel)?.ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
     let dir = source.parent().map(Path::to_path_buf).unwrap_or(root_path);
-    save_with_dialog(&app, &window, &dir, &file_name, &MINUTES_FORMAT, Some(&source), &content)
+    save_with_dialog(&app, &window, &dir, &file_name, format, Some(&source), &content)
 }
 
 /// フォルダ全体の宿題・質問の書き出し（format は "csv" か "issue"）を、保存ダイアログで選んだ場所に書き出す（既定は資料フォルダ）。
