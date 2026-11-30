@@ -46,7 +46,7 @@ describe("isDueCard", () => {
 
 describe("cardOf", () => {
   it("問題はコメント、答えは付けた文言", () => {
-    expect(cardOf(note())).toEqual({ front: "内積の定義", back: "|a||b|cosθ" });
+    expect(cardOf(note())).toEqual({ front: "内積の定義", back: "|a||b|cosθ", frontMath: true, backMath: false });
   });
 
   it("コメントが無ければ前後の文言で穴埋めにする", () => {
@@ -55,7 +55,7 @@ describe("cardOf", () => {
 
   it("全体メモは付け先が問題、コメントが答え", () => {
     const n = note({ comment: "a·b = |a||b|cosθ", anchor: { type: "place", scope: "heading", heading: "1. 内積", quote: "1. 内積", sourceSha256: "x" } });
-    expect(cardOf(n)).toEqual({ front: "§ 1. 内積", back: "a·b = |a||b|cosθ" });
+    expect(cardOf(n)).toEqual({ front: "§ 1. 内積", back: "a·b = |a||b|cosθ", frontMath: false, backMath: true });
   });
 });
 

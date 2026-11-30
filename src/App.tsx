@@ -24,7 +24,7 @@ import { useShortcuts } from "./hooks/useShortcuts";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { createAnchor } from "./lib/anchor";
 import { setNoteDone, type BoardItem, type FolderNote } from "./lib/board";
-import { nextReview, setNoteReview } from "./lib/review";
+import { setNoteReview, type Review } from "./lib/review";
 import { fieldsOf, fieldsPatch, hasTask, sameFields, type NoteFields } from "./lib/noteMeta";
 import { buildNoteViews, cellHighlights as toCellHighlights, summarizeStale, textHighlights } from "./lib/noteViews";
 import { type Anchor, nextNoteId, withFields } from "./lib/notesFile";
@@ -220,10 +220,10 @@ export default function App() {
    * 一問一答カードの「覚えた / まだ」を記録する。
    * 開いている資料はメモリ上のノートを変える（自動保存）。ほかの資料はノートファイルに書き込む
    */
-  const gradeCard = async (item: FolderNote, remembered: boolean, today: Date): Promise<string | null> => {
-    const review = nextReview(item.note.review, remembered, today);
+  const gradeCard = async (item: FolderNote, review: Review): Promise<string | null> => {
     if (item.docPath !== currentPath) return folderNotes.setReviewInFile(item, review);
-    if (!canEdit) return "この資料のノートは今は編集できません";
+    if (!canEdit || !notesFile) return "この資料のノートは今は編集できません";
+    if (!setNoteReview(notesFile, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
     updateNotes((f) => setNoteReview(f, item.note.id, review).file);
     return null;
   };

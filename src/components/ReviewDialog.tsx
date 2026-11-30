@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FolderNote, FolderNotes } from "../lib/board";
 import { formatDate } from "../lib/noteMeta";
-import { cardOf, isDueCard } from "../lib/review";
+import { cardOf, isDueCard, nextReview, type Review } from "../lib/review";
 import { MathText } from "./MathText";
 
 /** 復習の範囲。doc: 開いている資料だけ / folder: フォルダ全体 */
@@ -13,8 +13,8 @@ interface Props {
   error: string | null;
   /** 開いている資料（無ければフォルダ全体だけ） */
   currentPath: string | null;
-  /** 覚えた / まだ を記録する。失敗したらエラーの文を返す */
-  onGrade(item: FolderNote, remembered: boolean, today: Date): Promise<string | null>;
+  /** 復習の記録を書く。失敗したらエラーの文を返す */
+  onGrade(item: FolderNote, review: Review): Promise<string | null>;
   onJump(item: FolderNote): void;
   onClose(): void;
 }
@@ -54,6 +54,13 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   const [score, setScore] = useState({ ok: 0, again: 0 });
   const [status, setStatus] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  /**
+   * この画面で付けた記録（カードのキー → 記録）。書き込んだ後の読み直しが終わる前に同じカードをもう一度答えても、
+   * 古い記録から次の日を計算しないようにする
+   */
+  const known = useRef(new Map<string, Review>());
+  /** 書き込みを 1 つずつ順に行う（同じノートファイルへの書き込みが重なると、後のほうが外部の変更とみなされて失敗する） */
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
 
   const inScope = useMemo(
     () => (cards?.items ?? []).filter((i) => scope === "folder" || i.docPath === currentPath),
@@ -64,6 +71,7 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   // 範囲を変えたら今日の列を作り直す
   useEffect(() => {
     setQueue(null);
+    known.current.clear();
     setRevealed(false);
     setScore({ ok: 0, again: 0 });
     setStatus(null);
@@ -82,19 +90,32 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   const card = current ? cardOf(current.note) : null;
   const remaining = new Set(live).size;
 
-  const grade = async (remembered: boolean) => {
+  const grade = (remembered: boolean) => {
     if (!current || !revealed) return;
-    const k = keyOf(current);
-    // 書き込みを待たずに次のカードへ（失敗したら知らせる）
+    const item = current;
+    const k = keyOf(item);
+    const prev = known.current.get(k) ?? item.note.review;
+    const review = nextReview(prev, remembered, today);
+    known.current.set(k, review);
+    // 書き込みを待たずに次のカードへ
     setQueue((q) => {
       const rest = (q ?? []).filter((x) => byKey.has(x)).slice(1);
       return remembered ? rest : [...rest, k];
     });
     setRevealed(false);
     setScore((s) => (remembered ? { ...s, ok: s.ok + 1 } : { ...s, again: s.again + 1 }));
+    setStatus(null);
     rootRef.current?.focus();
-    const err = await onGrade(current, remembered, today);
-    setStatus(err ? `記録できませんでした: ${err}` : null);
+    writes.current = writes.current.then(async () => {
+      const err = await onGrade(item, review);
+      if (!err) return;
+      // 記録できなかったカードは前の記録に戻し、今日の列の最後に戻してもう一度出す
+      if (prev) known.current.set(k, prev);
+      else known.current.delete(k);
+      setQueue((q) => (q && !q.includes(k) ? [...q, k] : q));
+      setScore((s) => (remembered ? { ...s, ok: s.ok - 1 } : { ...s, again: s.again - 1 }));
+      setStatus(`記録できませんでした（このカードはもう一度出します）: ${err}`);
+    });
   };
 
   const reveal = () => {
@@ -108,6 +129,8 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
+      // 押しっぱなし・修飾キー付き・日本語入力中は答えにしない（同じカードを 2 回答えないように）
+      if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "Escape") {
         e.preventDefault();
         k.onClose();
@@ -116,10 +139,10 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
         k.reveal();
       } else if (e.key === "1" && k.revealed) {
         e.preventDefault();
-        void k.grade(false);
+        k.grade(false);
       } else if (e.key === "2" && k.revealed) {
         e.preventDefault();
-        void k.grade(true);
+        k.grade(true);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -193,12 +216,12 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
               </p>
               <div className="my-auto py-4 text-center">
                 <p className="text-lg whitespace-pre-wrap text-bright">
-                  <MathText text={card.front} />
+                  {card.frontMath ? <MathText text={card.front} /> : card.front}
                 </p>
                 <div className="mt-6 border-t border-line pt-6">
                   {revealed ? (
                     <p className="text-lg whitespace-pre-wrap text-accent">
-                      <MathText text={card.back} />
+                      {card.backMath ? <MathText text={card.back} /> : card.back}
                     </p>
                   ) : (
                     <button onClick={reveal} className="btn">
@@ -208,10 +231,10 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
                 </div>
               </div>
               <div className="flex items-center justify-center gap-4">
-                <button onClick={() => void grade(false)} disabled={!revealed} className="btn" title="最初の段に戻し、今日のうちにもう一度出します">
+                <button onClick={() => grade(false)} disabled={!revealed} className="btn" title="最初の段に戻し、今日のうちにもう一度出します">
                   まだ (1)
                 </button>
-                <button onClick={() => void grade(true)} disabled={!revealed} className="btn" title="次に出す日を延ばします">
+                <button onClick={() => grade(true)} disabled={!revealed} className="btn" title="次に出す日を延ばします">
                   覚えた (2)
                 </button>
                 <button

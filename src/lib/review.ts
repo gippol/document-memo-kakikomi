@@ -70,10 +70,15 @@ export function nextReview(prev: Review | undefined, remembered: boolean, today:
   return { step, due: formatDate(addDays(today, INTERVALS[step])), last };
 }
 
-/** カードの表（問題）と裏（答え） */
+/**
+ * カードの表（問題）と裏（答え）。
+ * 数式（`$…$`）として描くのはコメントだけ（資料の文言の `$` は数式とは限らず、穴埋めでは前後を切るので `$` が対にならないこともある）
+ */
 export interface Card {
   front: string;
   back: string;
+  frontMath: boolean;
+  backMath: boolean;
 }
 
 /**
@@ -84,8 +89,8 @@ export interface Card {
 export function cardOf(n: Note): Card {
   const comment = n.comment.trim();
   const a = n.anchor;
-  if (a.type === "place") return { front: placeLabel(n), back: comment || "（コメントなし）" };
-  return { front: comment || cloze(a), back: a.quote.trim() };
+  if (a.type === "place") return { front: placeLabel(n), back: comment || "（コメントなし）", frontMath: false, backMath: !!comment };
+  return { front: comment || cloze(a), back: a.quote.trim(), frontMath: !!comment, backMath: false };
 }
 
 function placeLabel(n: Note): string {

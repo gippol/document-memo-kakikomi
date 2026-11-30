@@ -17,7 +17,6 @@ export interface StudyNoteOptions {
   blanks: boolean;
 }
 
-
 /** 太字の中で強調・コードとして読まれる文字を打ち消す */
 export function escapeMd(text: string): string {
   return text.replace(/([\\`*_[\]<>])/g, "\\$1");
@@ -130,7 +129,6 @@ function itemLines(v: NoteView, section: Section, opts: StudyNoteOptions, answer
   const done = hasTask(kind) && n.done ? ` — ${DONE_LABEL[kind]}` : "";
   return [`- ${check}${label}${indentRest(body(v), "  ")}${done}${loc}`, ...quoteLines(v, opts)];
 }
-
 
 /** 書き出すファイル名の候補（例: 数B_ベクトル.pdf と 2026-12-01 → 数B_ベクトル_まとめ_2026-12-01.md） */
 export function studyNoteFileName(docPath: string, date: string): string {
