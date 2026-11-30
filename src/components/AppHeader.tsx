@@ -13,7 +13,7 @@ const SAVE_LABEL: Record<SaveState, string> = {
   error: "NOTES: ERR",
 };
 
-/** 上端のヘッダー: ファイル一覧・配置の切り替え、フォルダ、ボード、開いている資料、赤シート、書いた人、保存の状態 */
+/** 上端のヘッダー: ファイル一覧・配置の切り替え、フォルダ、ボード、復習、開いている資料、赤シート、書いた人、保存の状態 */
 export function AppHeader(props: {
   root: string;
   currentPath: string | null;
@@ -23,6 +23,8 @@ export function AppHeader(props: {
   onToggleLayout(): void;
   onPickFolder(): void;
   onOpenBoard(): void;
+  /** 一問一答カード（復習） */
+  onOpenReview(): void;
   /** 書いた人の設定（AuthorSetting） */
   author: ReactNode;
   saveState: SaveState;
@@ -47,6 +49,9 @@ export function AppHeader(props: {
       </button>
       <button onClick={props.onOpenBoard} className="btn" title="フォルダ全体の未完了の宿題・質問・リスクと、決定事項の台帳">
         BOARD
+      </button>
+      <button onClick={props.onOpenReview} className="btn" title="暗記のノートを一問一答カードで復習します（覚えた / まだ で次に出す日を決める）">
+        復習
       </button>
       <span className="truncate text-bright">{currentPath ?? "--"}</span>
       <span className="ml-auto" />

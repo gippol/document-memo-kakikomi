@@ -2,6 +2,7 @@ import type { TextAnchor } from "./anchor";
 import { nextDoneBy } from "./author";
 import { fieldsPatch, isDueDate, isNoteKind, isPriority, nextDoneAt, type NoteFields, type NoteKind, type Priority } from "./noteMeta";
 import { PLACE_SCOPES, type PlaceAnchor } from "./place";
+import { isReview, type Review } from "./review";
 import { parseRef, type CellAnchor } from "./sheet";
 
 /** Markdown・Word・PowerPoint はテキスト範囲、Excel はセル範囲にノートを付ける。全体メモは資料全体・スライド・シート・見出しの節 */
@@ -31,6 +32,8 @@ export interface Note {
   doneBy?: string;
   /** 決定のみ: この決定で置き換えた前の決定 */
   supersedes?: Supersedes;
+  /** 暗記のみ: 一問一答カードの復習の記録 */
+  review?: Review;
   /** 書いた人（名前を決めていなければ無い） */
   author?: string;
   createdAt: string;
@@ -176,6 +179,7 @@ export function isNote(v: unknown): v is Note {
   if (v.done !== undefined && typeof v.done !== "boolean") return false;
   if (!optStr(v.doneAt) || !optStr(v.doneBy) || !optStr(v.author)) return false;
   if (v.supersedes !== undefined && !isSupersedes(v.supersedes)) return false;
+  if (v.review !== undefined && !isReview(v.review)) return false;
   const a = v.anchor;
   if (!isObj(a)) return false;
   if (a.type === "text") return isTextAnchor(a);
@@ -203,6 +207,7 @@ export function serializeNotesFile(file: NotesFile): string {
         doneAt: (n.done && n.doneAt) || undefined,
         doneBy: (n.done && n.doneBy) || undefined,
         supersedes: n.supersedes ? { id: n.supersedes.id, doc: n.supersedes.doc, text: n.supersedes.text } : undefined,
+        review: n.review && n.kind === "memorize" ? { step: n.review.step, due: n.review.due, last: n.review.last } : undefined,
         author: n.author || undefined,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,

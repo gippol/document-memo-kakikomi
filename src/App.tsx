@@ -5,6 +5,7 @@ import { AuthorSetting } from "./components/AuthorSetting";
 import { Banners } from "./components/Banners";
 import { FileTree } from "./components/FileTree";
 import { FolderBoard, type BoardTab, type PickSupersede } from "./components/FolderBoard";
+import { ReviewDialog } from "./components/ReviewDialog";
 import { type ExportMode, MinutesDialog } from "./components/MinutesDialog";
 import { NotesPanel, type NoteTarget, type NoteView } from "./components/NotesPanel";
 import { OrphanNotes } from "./components/OrphanNotes";
@@ -23,6 +24,7 @@ import { useShortcuts } from "./hooks/useShortcuts";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { createAnchor } from "./lib/anchor";
 import { setNoteDone, type BoardItem, type FolderNote } from "./lib/board";
+import { setNoteReview, type Review } from "./lib/review";
 import { fieldsOf, fieldsPatch, hasTask, sameFields, type NoteFields } from "./lib/noteMeta";
 import { buildNoteViews, cellHighlights as toCellHighlights, summarizeStale, textHighlights } from "./lib/noteViews";
 import { type Anchor, nextNoteId, withFields } from "./lib/notesFile";
@@ -40,6 +42,7 @@ export default function App() {
   const [exportMode, setExportMode] = useState<ExportMode | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const [boardTab, setBoardTab] = useState<BoardTab>("tasks");
+  const [reviewOpen, setReviewOpen] = useState(false);
   /** 置き換え元を選んでいる決定（開いている資料のノート ID） */
   const [supersedeFor, setSupersedeFor] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(true);
@@ -81,7 +84,7 @@ export default function App() {
   });
   const { notesFile, notesError, saveState, saveError, conflictNotice, updateNotes } = notes;
   const { author, setting: authorSetting, gitName, setSetting: setAuthorSetting } = useAuthor(root);
-  const folderNotes = useFolderNotes(root, boardOpen || supersedeFor !== null, currentPath, notesFile);
+  const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || supersedeFor !== null, currentPath, notesFile);
   const due = useDueNotice(root);
 
   // ---------- アンカー解決 ----------
@@ -196,6 +199,7 @@ export default function App() {
   /** ボードの項目を押したとき: その資料を開き、描画し終えてから該当箇所へ移動する */
   const jumpFromBoard = async (item: FolderNote) => {
     setBoardOpen(false);
+    setReviewOpen(false);
     if (item.docPath !== currentPath) await openDoc(item.docPath);
     jump.request(item.docPath, item.note.id);
   };
@@ -209,6 +213,18 @@ export default function App() {
     if (item.docPath !== currentPath) return folderNotes.setDoneInFile(item, done, now, author);
     if (!canEdit) return "この資料のノートは今は編集できません";
     updateNotes((f) => setNoteDone(f, item.note.id, done, now, author).file);
+    return null;
+  };
+
+  /**
+   * 一問一答カードの「覚えた / まだ」を記録する。
+   * 開いている資料はメモリ上のノートを変える（自動保存）。ほかの資料はノートファイルに書き込む
+   */
+  const gradeCard = async (item: FolderNote, review: Review): Promise<string | null> => {
+    if (item.docPath !== currentPath) return folderNotes.setReviewInFile(item, review);
+    if (!canEdit || !notesFile) return "この資料のノートは今は編集できません";
+    if (!setNoteReview(notesFile, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
+    updateNotes((f) => setNoteReview(f, item.note.id, review).file);
     return null;
   };
 
@@ -291,7 +307,7 @@ export default function App() {
     );
 
   useShortcuts({
-    enabled: !exportMode && !boardOpen && !supersedeFor,
+    enabled: !exportMode && !boardOpen && !reviewOpen && !supersedeFor,
     canUndo: undo.canUndo,
     onUndo: undo.undo,
     onAddNote: startDraft,
@@ -315,6 +331,7 @@ export default function App() {
         onToggleLayout={toggleLayout}
         onPickFolder={pickFolder}
         onOpenBoard={() => setBoardOpen(true)}
+        onOpenReview={() => setReviewOpen(true)}
         author={<AuthorSetting author={author} setting={authorSetting} gitName={gitName} onChange={setAuthorSetting} />}
         saveState={saveState}
         saveError={saveError}
@@ -456,6 +473,17 @@ export default function App() {
           onSetDone={setDoneFromBoard}
           onClose={() => setSupersedeFor(null)}
           pick={pick}
+        />
+      )}
+
+      {reviewOpen && (
+        <ReviewDialog
+          cards={folderNotes.cards}
+          error={folderNotes.error}
+          currentPath={currentPath}
+          onGrade={gradeCard}
+          onJump={(i) => void jumpFromBoard(i)}
+          onClose={() => setReviewOpen(false)}
         />
       )}
 
