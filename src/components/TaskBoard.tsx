@@ -20,7 +20,7 @@ import {
 import { DONE_LABEL, dueLabel, formatDate, KIND_LABEL, levelOf, levelText } from "../lib/noteMeta";
 import { boardCsv, exportFileName, issueMarkdown, issueTitle } from "../lib/taskExport";
 import { BoardFooter, BoardRow, firstLine, SourceCell } from "./BoardParts";
-import { KIND_STYLE, PRIORITY_STYLE } from "./NotesPanel";
+import { KIND_STYLE, KindDot, PRIORITY_STYLE } from "./NotesPanel";
 
 interface Props {
   /** 資料フォルダ（書き出しの保存先の既定） */
@@ -118,6 +118,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
         <span className="text-dim">種類:</span>
         {KINDS.map(([k, label, title]) => (
           <button key={k} onClick={() => setKind(k)} title={title} className={`btn ${kind === k ? "on" : ""}`}>
+            {k !== "all" && <KindDot kind={k} />}
             {label} {kindCount(k)}
           </button>
         ))}

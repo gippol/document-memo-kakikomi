@@ -119,4 +119,25 @@ describe("SheetViewer", () => {
     const tabs = [...container.querySelectorAll("button")].map((b) => b.textContent);
     expect(tabs).toContain("日程(1)");
   });
+
+  it("prefs を渡すとズーム倍率と暗い紙面トーンが反映される", () => {
+    const setDocZoom = vi.fn();
+    const togglePaperTone = vi.fn();
+    mount({
+      prefs: {
+        paperTone: "dark",
+        togglePaperTone,
+        docZoom: 125,
+        setDocZoom,
+        pdfZoom: "fit",
+        setPdfZoom: vi.fn(),
+      },
+    });
+    expect(container.firstElementChild?.className).toContain("paper-dark");
+    expect(container.querySelector<HTMLElement>("[style*='--doc-zoom']")?.style.getPropertyValue("--doc-zoom")).toBe("1.25");
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="拡大"]')?.click());
+    expect(setDocZoom).toHaveBeenCalledWith(150);
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.click());
+    expect(togglePaperTone).toHaveBeenCalledTimes(1);
+  });
 });

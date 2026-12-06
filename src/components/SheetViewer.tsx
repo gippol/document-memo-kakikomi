@@ -1,6 +1,9 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import type { NoteKind } from "../lib/noteMeta";
 import { colName, contains, expandMerges, formatRef, rangeQuote, rangeText, type CellRange, type Sheet, type SheetBook } from "../lib/sheet";
+import { clampFloatPos, DOC_ZOOM_STEPS, stepZoom } from "../lib/viewerPrefs";
+import { ViewerBar } from "./ViewerBar";
 
 export interface CellHighlight {
   id: string;
@@ -36,6 +39,7 @@ interface Props {
   onSelectionChange(sel: CellSelection | null): void;
   onAddNote(): void;
   onClickCell(sheet: string, r: number, c: number): void;
+  prefs?: ViewerPrefs;
 }
 
 const DEFAULT_COL_CH = 9;
@@ -114,7 +118,9 @@ interface Box {
 }
 
 export function SheetViewer(props: Props) {
-  const { ref, book, warnings, highlights, activeId, pending } = props;
+  const { ref, book, warnings, highlights, activeId, pending, prefs } = props;
+  const zoomPct = prefs?.docZoom ?? 100;
+  const paperTone = prefs?.paperTone ?? "light";
   const [sheetName, setSheetName] = useState(book.sheets[0]?.name ?? "");
   const sheet = book.sheets.find((s) => s.name === sheetName) ?? book.sheets[0];
   const [sel, setSel] = useState<{ sheet: string; anchor: { r: number; c: number }; range: CellRange } | null>(null);
@@ -193,7 +199,7 @@ export function SheetViewer(props: Props) {
     },
   }));
 
-  // 表の描画後・サイズ変更時に、重ねて描く枠の位置を計算し直す
+  // 表の描画後・サイズ変更・ズーム変更時に、重ねて描く枠の位置を計算し直す
   useLayoutEffect(() => {
     setLayoutTick((t) => t + 1);
     const p = pendingScroll.current;
@@ -206,7 +212,7 @@ export function SheetViewer(props: Props) {
     const ro = new ResizeObserver(() => setLayoutTick((t) => t + 1));
     ro.observe(table);
     return () => ro.disconnect();
-  }, [sheet, scrollTo]);
+  }, [sheet, scrollTo, zoomPct]);
 
   // 選択範囲を親へ通知
   useEffect(() => {
@@ -223,7 +229,7 @@ export function SheetViewer(props: Props) {
     return () => document.removeEventListener("mouseup", up);
   }, []);
 
-  if (!sheet) return <div className="flex h-full items-center justify-center bg-paper text-ink-dim">-- 表示できるシートがありません --</div>;
+  if (!sheet) return <div className={`flex h-full items-center justify-center bg-paper text-ink-dim ${paperTone === "dark" ? "paper-dark" : ""}`}>-- 表示できるシートがありません --</div>;
 
   const nRows = sheet.rows.length;
   const nCols = sheet.rows[0]?.length ?? 0;
@@ -269,10 +275,42 @@ export function SheetViewer(props: Props) {
   const pendBox = pending && pending.sheet === sheet.name ? boxOf(pending.range) : null;
   const selBox = sel && sel.sheet === sheet.name ? boxOf(sel.range) : null;
   const style = (b: Box) => ({ top: b.top, left: b.left, width: b.width, height: b.height });
+  const floatStyle = (() => {
+    if (!selBox) return null;
+    const anchor = {
+      top: selBox.top,
+      bottom: selBox.top + selBox.height,
+      left: selBox.left + Math.min(selBox.width, 240),
+    };
+    const sc = scrollRef.current;
+    if (sc && sc.clientWidth > 0 && sc.clientHeight > 0) {
+      return clampFloatPos(
+        anchor,
+        { scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, clientWidth: sc.clientWidth, clientHeight: sc.clientHeight },
+        undefined,
+        4,
+      );
+    }
+    return { top: anchor.bottom + 4, left: anchor.left };
+  })();
 
   return (
-    <div className="flex h-full flex-col bg-paper text-ink">
-      <div className="flex shrink-0 items-end gap-px overflow-x-auto border-b border-rule bg-[#ebe8e0] px-2 pt-1 font-mono text-xs">
+    <div className={`flex h-full flex-col bg-paper text-ink ${paperTone === "dark" ? "paper-dark" : ""}`}>
+      {prefs && (
+        <ViewerBar
+          status={sel && sel.sheet === sheet.name ? `${sheet.name}!${formatRef(sel.range)}` : sheet.name}
+          zoomPct={zoomPct}
+          minPct={DOC_ZOOM_STEPS[0]}
+          maxPct={DOC_ZOOM_STEPS[DOC_ZOOM_STEPS.length - 1]}
+          onZoomOut={() => prefs.setDocZoom(stepZoom(zoomPct, -1, DOC_ZOOM_STEPS))}
+          onZoomIn={() => prefs.setDocZoom(stepZoom(zoomPct, 1, DOC_ZOOM_STEPS))}
+          onZoomReset={() => prefs.setDocZoom(100)}
+          paperTone={paperTone}
+          onToggleTone={prefs.togglePaperTone}
+          toneTitle="シートの明るさを切り替え（明 / 暗）"
+        />
+      )}
+      <div className="flex shrink-0 items-end gap-px overflow-x-auto border-b border-rule bg-[var(--sheet-chrome)] px-2 pt-1 font-mono text-xs">
         {book.sheets.map((s) => (
           <button
             key={s.name}
@@ -283,7 +321,7 @@ export function SheetViewer(props: Props) {
             className={`shrink-0 border border-b-0 px-3 py-0.5 ${s.name === sheet.name ? "border-rule bg-paper text-ink" : "border-transparent text-ink-dim hover:text-ink"}`}
           >
             {s.name}
-            {counts.get(s.name) ? <span className="ml-1 text-[#b4730f]">({counts.get(s.name)})</span> : null}
+            {counts.get(s.name) ? <span className="ml-1 text-[var(--sheet-count)]">({counts.get(s.name)})</span> : null}
           </button>
         ))}
         {warnings.length > 0 && (
@@ -313,6 +351,7 @@ export function SheetViewer(props: Props) {
         <div
           ref={wrapRef}
           className="relative inline-block select-none"
+          style={{ "--doc-zoom": String(zoomPct / 100) } as CSSProperties}
           onMouseDown={(e) => {
             if (e.button !== 0) return;
             const t = targetOf(e.target as Element);
@@ -336,10 +375,10 @@ export function SheetViewer(props: Props) {
           ))}
           {pendBox && <div className="cell-mark pending" style={style(pendBox)} />}
           {selBox && <div className="cell-sel" style={style(selBox)} />}
-          {selBox && (
+          {selBox && floatStyle && (
             <button
-              className="btn absolute z-30 border border-fg bg-bg font-mono text-xs"
-              style={{ top: selBox.top + selBox.height + 4, left: selBox.left + Math.min(selBox.width, 240) }}
+              className="btn absolute z-30 border border-fg bg-bg font-mono text-xs shadow-[0_4px_14px_rgba(0,0,0,0.45)]"
+              style={floatStyle}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => props.onAddNote()}
             >

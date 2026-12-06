@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { AnchorLocation, AnchorStatus } from "../lib/anchor";
 import { insertTemplate, type NoteTemplate } from "../lib/config";
 import {
@@ -76,6 +76,9 @@ interface Props {
   /** 選んでいる回（null はすべての回） */
   session: string | null;
   onSession(s: string | null): void;
+  /** 一覧の検索語 */
+  query: string;
+  onQuery(q: string): void;
   onExportMinutes(): void;
   /** 勉強用のまとめノートを書き出す */
   onExportStudyNote(): void;
@@ -98,8 +101,9 @@ interface Props {
   undo: { label: string } | null;
   onUndo(): void;
   onDismissUndo(): void;
-  /** 赤シートで隠しているノートか / 見せる・隠すを切り替える（対象でなければ何もしない） */
+  /** 赤シートで隠しているノートか / 赤シートの対象か / 見せる・隠すを切り替える（対象でなければ何もしない） */
   isHidden(note: Note): boolean;
+  isSheetCovered(note: Note): boolean;
   onToggleSheet(note: Note): void;
 }
 
@@ -110,15 +114,50 @@ const STATUS_TAG: Record<AnchorStatus, { label: string; title: string } | null> 
   orphaned: { label: "LOST", title: "資料から該当箇所が見つかりません" },
 };
 
-/** 種類ごとの文字色（メモは目印を出さない） */
+/** 種類ごとの文字色（紙側のハイライト色と対応） */
 export const KIND_STYLE: Record<NoteKind, string> = {
-  memo: "text-dim",
-  decision: "text-[#9fd49f]",
-  action: "text-accent",
-  question: "text-[#b9d7f2]",
-  risk: "text-warn",
-  memorize: "text-[#f2a69b]",
+  memo: "text-kind-memo",
+  decision: "text-kind-decision",
+  action: "text-kind-action",
+  question: "text-kind-question",
+  risk: "text-kind-risk",
+  memorize: "text-kind-memorize",
 };
+
+/** 種類ごとの色チップ（フィルタ・種類ボタン用） */
+const KIND_BG: Record<NoteKind, string> = {
+  memo: "bg-kind-memo",
+  decision: "bg-kind-decision",
+  action: "bg-kind-action",
+  question: "bg-kind-question",
+  risk: "bg-kind-risk",
+  memorize: "bg-kind-memorize",
+};
+
+/** カード左辺の種類カラー（非アクティブ時。アクティブ時は橙を優先する） */
+const KIND_CARD_BORDER: Record<NoteKind, string> = {
+  memo: "border-l-kind-memo/45",
+  decision: "border-l-kind-decision/75",
+  action: "border-l-kind-action/75",
+  question: "border-l-kind-question/75",
+  risk: "border-l-kind-risk/75",
+  memorize: "border-l-kind-memorize/75",
+};
+
+/** 引用ブロック左辺の種類カラー */
+const KIND_QUOTE_BORDER: Record<NoteKind, string> = {
+  memo: "border-kind-memo/70",
+  decision: "border-kind-decision/70",
+  action: "border-kind-action/70",
+  question: "border-kind-question/70",
+  risk: "border-kind-risk/70",
+  memorize: "border-kind-memorize/70",
+};
+
+/** 種類の色を示す小さな四角（反転した .btn.on の上でも見えるよう薄い縁を付ける） */
+export function KindDot({ kind }: { kind: NoteKind }) {
+  return <span aria-hidden="true" className={`mr-[0.4ch] inline-block h-[0.65em] w-[0.65em] align-middle border border-bg/40 ${KIND_BG[kind]}`} />;
+}
 
 /** 優先度の文字色（高は目立たせ、低は控えめに） */
 export const PRIORITY_STYLE: Record<Priority, string> = {
@@ -142,7 +181,7 @@ function fmt(iso: string) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-const SHORTHAND_HINT = "Ctrl+Enter: 保存 / Esc: キャンセル\n先頭に /決 /宿 /質 /リ /メ で種類、@担当 !12/1 /高 で担当者・期限・優先度（リスクの影響は /大 /中 /小）";
+const SHORTHAND_HINT = "Ctrl+Enter: 保存 / Esc: キャンセル\n先頭に /決 /宿 /質 /リ /暗 /メ で種類、@担当 !12/1 /高 で担当者・期限・優先度（リスクの影響は /大 /中 /小）";
 
 const INPUT = "border border-dim bg-bg px-1 text-bright caret-bright outline-none placeholder:text-dim focus:border-fg";
 
@@ -172,6 +211,11 @@ function NoteEditor(props: {
     setCursor(r.cursor);
   };
   const save = () => props.onSave(normalizeFields(applyShorthand(fields, new Date())));
+  const today = new Date();
+  const parsedShorthand = applyShorthand(fields, today);
+  const shorthandPreview = parsedShorthand !== fields ? normalizeFields(parsedShorthand) : null;
+  const previewLevel = shorthandPreview ? levelText(shorthandPreview) : null;
+  const previewComment = shorthandPreview?.comment.trim().split(/\r?\n/, 1)[0] ?? "";
   /** 重み付けの欄（宿題・質問は優先度、リスクは影響） */
   const level = hasTask(fields.kind) ? KINDS[fields.kind].task.level : "priority";
   // 種類のボタン・担当者・期限の欄にいても Ctrl+Enter / Esc が効くよう、まとめて受ける
@@ -190,6 +234,7 @@ function NoteEditor(props: {
       <div className="mb-1 flex flex-wrap items-center gap-x-1">
         {NOTE_KINDS.map((k) => (
           <button key={k} type="button" onClick={() => setFields((f) => withKind(f, k))} className={`btn ${fields.kind === k ? "on" : ""}`}>
+            <KindDot kind={k} />
             {KIND_LABEL[k]}
           </button>
         ))}
@@ -214,6 +259,24 @@ function NoteEditor(props: {
         placeholder={SHORTHAND_HINT}
         className={`w-full resize-y p-1 ${INPUT}`}
       />
+      {shorthandPreview && (
+        <div className="mb-1 flex flex-wrap items-center gap-x-[1ch] bg-bg px-1 py-0.5 text-xs text-dim" aria-live="polite">
+          <span>記法 →</span>
+          <span className={KIND_STYLE[shorthandPreview.kind]}>[{KIND_LABEL[shorthandPreview.kind]}]</span>
+          {previewLevel && (
+            <span className={PRIORITY_STYLE[levelOf(shorthandPreview)!]}>
+              {previewLevel.name}:{previewLevel.value}
+            </span>
+          )}
+          {shorthandPreview.assignee && <span className="text-fg">@{shorthandPreview.assignee}</span>}
+          {shorthandPreview.due && <span className="text-fg">〜{dueLabel(shorthandPreview.due, today)}</span>}
+          {previewComment && (
+            <span className="min-w-0 truncate text-dim" title={shorthandPreview.comment}>
+              「{previewComment}」
+            </span>
+          )}
+        </div>
+      )}
       {hasTask(fields.kind) && (
         <div className="flex flex-wrap items-center gap-x-[2ch] gap-y-1">
           <label className="flex items-center gap-1 text-dim">
@@ -300,12 +363,27 @@ function PlaceDraft(props: {
 }
 
 /** 引用した文言。赤シートで隠しているときは赤い帯（クリックで見る）。見せているものはクリックで隠し直せる */
-function Quote({ text, hidden = false, onToggleSheet }: { text: string; hidden?: boolean; onToggleSheet?(): void }) {
+function Quote({
+  text,
+  kind,
+  hidden = false,
+  sheetCovered = false,
+  onToggleSheet,
+}: {
+  text: string;
+  kind?: NoteKind;
+  hidden?: boolean;
+  sheetCovered?: boolean;
+  onToggleSheet?(): void;
+}) {
   if (hidden) {
     return (
       <button
         type="button"
-        onClick={onToggleSheet}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSheet?.();
+        }}
         className="mt-1 block w-full border-l-2 border-sheet pl-[1ch] text-left"
         title="赤シートで隠しています。クリックで見る"
       >
@@ -313,8 +391,22 @@ function Quote({ text, hidden = false, onToggleSheet }: { text: string; hidden?:
       </button>
     );
   }
+  const border = kind ? KIND_QUOTE_BORDER[kind] : "border-[#b9d7f2]/70";
   return (
-    <div className="mt-1 line-clamp-3 whitespace-pre-line border-l-2 border-accent/70 pl-[1ch] text-dim" onClick={onToggleSheet}>
+    <div
+      className={`mt-1 line-clamp-3 whitespace-pre-line border-l-2 ${border} pl-[1ch] text-dim ${sheetCovered ? "cursor-pointer" : ""}`}
+      title={sheetCovered ? "クリックで赤シートで隠し直す" : undefined}
+      onClick={
+        sheetCovered
+          ? (e) => {
+              e.stopPropagation();
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode)) return;
+              onToggleSheet?.();
+            }
+          : undefined
+      }
+    >
       {text}
     </div>
   );
@@ -366,8 +458,9 @@ function NoteCard(props: {
   onReattach(): void;
   onPickSupersede(): void;
   onClearSupersede(): void;
-  /** 赤シートで引用を隠す */
+  /** 赤シートで引用を隠す / 赤シートの対象か */
   hidden: boolean;
+  sheetCovered: boolean;
   onToggleSheet(): void;
 }) {
   const { view, active } = props;
@@ -376,13 +469,23 @@ function NoteCard(props: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const tag = STATUS_TAG[view.status];
   const kind = note.kind ?? "memo";
+  const canClickJump = !editing && !confirmDelete && !!view.target;
+
+  const onCardClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!canClickJump || e.detail > 1) return;
+    if ((e.target as Element).closest("button, a, input, textarea, select, label")) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode)) return;
+    props.onJump();
+  };
 
   return (
     <div
       ref={props.cardRef}
-      className={`border-b border-line px-2 py-2 ${active ? "border-l-2 border-l-accent bg-panel" : "border-l-2 border-l-transparent"} ${
-        props.flash ? "card-flash" : ""
-      }`}
+      onClick={onCardClick}
+      className={`border-b border-line border-l-2 px-2 py-2 ${active ? "border-l-accent bg-panel" : KIND_CARD_BORDER[kind]} ${
+        canClickJump ? (active ? "cursor-pointer" : "cursor-pointer hover:bg-panel/60") : ""
+      } ${props.flash ? "card-flash" : ""}`}
     >
       {/* 狭いときは ID を省略して、種類・位置・日時は折り返さない */}
       <div className="flex gap-[1ch] whitespace-nowrap text-dim [&>*]:shrink-0">
@@ -415,7 +518,7 @@ function NoteCard(props: {
       {view.place ? (
         <PlaceLine place={view.place} />
       ) : (
-        <Quote text={note.anchor.quote} hidden={props.hidden} onToggleSheet={props.onToggleSheet} />
+        <Quote text={note.anchor.quote} kind={kind} hidden={props.hidden} sheetCovered={props.sheetCovered} onToggleSheet={props.onToggleSheet} />
       )}
 
       {editing ? (
@@ -533,7 +636,9 @@ export function NotesPanel(props: Props) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-x-1 border-b border-line px-2 py-1">
-        <span className="whitespace-nowrap text-bright">NOTES ({props.filter === "all" ? counts.all : `${items.length}/${counts.all}`})</span>
+        <span className="whitespace-nowrap text-bright">
+          NOTES ({props.filter === "all" && !props.query.trim() ? counts.all : `${items.length}/${counts.all}`})
+        </span>
         <button
           onClick={props.onExportMinutes}
           disabled={counts.all === 0}
@@ -576,9 +681,36 @@ export function NotesPanel(props: Props) {
           {/* 0 件の種類は出さない（選んでいるものは 0 件になっても残す） */}
           {FILTERS.filter(([f]) => f === "all" || f === props.filter || counts[f] > 0).map(([f, label]) => (
             <button key={f} onClick={() => props.onFilter(f)} className={`btn ${props.filter === f ? "on" : ""}`}>
+              {f !== "all" && f !== "open" && <KindDot kind={f} />}
               {label} {counts[f]}
             </button>
           ))}
+        </div>
+      )}
+
+      {(counts.all > 0 || props.query.length > 0) && (
+        <div className="flex items-center gap-1 border-b border-line px-2 py-1">
+          <span className="text-dim">検索:</span>
+          <input
+            value={props.query}
+            onChange={(e) => props.onQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape" && props.query) {
+                e.preventDefault();
+                e.stopPropagation();
+                props.onQuery("");
+              }
+            }}
+            placeholder="コメント・引用・@担当・見出し（空白区切り）"
+            aria-label="ノートを検索"
+            className={`min-w-0 flex-1 ${INPUT}`}
+          />
+          {props.query && (
+            <button type="button" onClick={() => props.onQuery("")} className="btn shrink-0" title="検索語を消す (Esc)" aria-label="検索語を消す">
+              x
+            </button>
+          )}
         </div>
       )}
 
@@ -606,7 +738,11 @@ export function NotesPanel(props: Props) {
             資料のどこにも付けないメモは Ctrl+Shift+M（全体メモ）
           </p>
         )}
-        {counts.all > 0 && items.length === 0 && !draft && <p className="px-2 py-4 text-dim">-- 該当するノートなし --</p>}
+        {counts.all > 0 && items.length === 0 && !draft && (
+          <p className="px-2 py-4 text-dim">
+            {props.query.trim() ? `-- 「${props.query.trim()}」に該当するノートなし --` : "-- 該当するノートなし --"}
+          </p>
+        )}
         {items.map((v, i) => (
           <Fragment key={v.note.id}>
             {sessionBreaks && (i === 0 || sessionOf(items[i - 1].note) !== sessionOf(v.note)) && (
@@ -629,6 +765,7 @@ export function NotesPanel(props: Props) {
               onPickSupersede={() => props.onPickSupersede(v.note.id)}
               onClearSupersede={() => props.onClearSupersede(v.note.id)}
               hidden={props.isHidden(v.note)}
+              sheetCovered={props.isSheetCovered(v.note)}
               onToggleSheet={() => props.onToggleSheet(v.note)}
             />
           </Fragment>
