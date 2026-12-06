@@ -9,6 +9,7 @@ import {
   type PDFPageProxy,
 } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { safeSliceStart } from "./text";
 
 /**
  * PDF を「ページ画像＋透明な文字の層」の HTML にする（pdf.js）。
@@ -166,8 +167,8 @@ async function buildText(pdf: PDFDocumentProxy): Promise<PdfText> {
       width: rotated ? y1 - y0 : x1 - x0,
       height: rotated ? x1 - x0 : y1 - y0,
       layer,
-      // しおりの行き先の高さ（PDF の座標）を文字の層の割合に直すための、ページの上端。回転したページは高さを使わない
-      viewTop: rotated ? null : y1,
+      // しおりの行き先の高さ（PDF の座標）を文字の層の割合に直すための、ページの上端。回転したページ（90/180/270°）は高さを使わない
+      viewTop: page.rotate % 360 !== 0 ? null : y1,
     });
     page.cleanup();
   }
@@ -291,7 +292,7 @@ export function markOutlineHeading(layer: HTMLElement, mark: { title: string; le
     const below = spans.filter((s) => !Number.isNaN(top(s)) && top(s) >= mark.topPct! - 1);
     if (below.length > 0) target = below.reduce((a, b) => (top(b) < top(a) || (top(b) === top(a) && left(b) < left(a)) ? b : a));
   }
-  return wrapRun([target], makeHeading(mark.level, mark.title.trim().slice(0, 60)));
+  return wrapRun([target], makeHeading(mark.level, safeSliceStart(mark.title.trim(), 60)));
 }
 
 /** マークされた内容の ID は見出しの対応を取るためだけのものなので、保存する HTML からは消す */
@@ -352,9 +353,11 @@ export async function pdfToHtml(data: ArrayBuffer, cache: PdfCache | null = null
   let task: PDFDocumentLoadingTask | null = null;
   let disposed = false;
   const open = () => {
+    if (disposed) return Promise.reject(new Error("PDF は閉じられました"));
     if (task) return task.promise;
     const t = (task = getDocument({
-      data: new Uint8Array(data),
+      // pdf.js のワーカー転送で元の ArrayBuffer が detach されるため、毎回コピーを渡す（失敗時の再試行に必要）
+      data: new Uint8Array(data).slice(),
       // 日本語など、フォントを埋め込んでいない PDF の文字の対応表
       cMapUrl: `${ASSET_BASE}cmaps/`,
       cMapPacked: true,
@@ -438,8 +441,10 @@ export function createPageImages(opts: {
   let disposed = false;
 
   const load = async (no: number): Promise<string> => {
+    if (disposed) throw new Error("PDF は閉じられました");
     const name = `p${no}.png`;
     const hit = await opts.cache?.get(name).catch(() => null);
+    if (disposed) throw new Error("PDF は閉じられました");
     let blob: Blob;
     if (hit && hit.byteLength > 0) {
       blob = new Blob([hit], { type: "image/png" });
@@ -455,6 +460,7 @@ export function createPageImages(opts: {
 
   return {
     url(no) {
+      if (disposed) return Promise.reject(new Error("PDF は閉じられました"));
       let p = made.get(no);
       if (!p) {
         p = load(no);

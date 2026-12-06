@@ -1,5 +1,6 @@
 import { formatDate, isDueDate } from "./noteMeta";
 import type { Anchor, Note, NotesFile } from "./notesFile";
+import { safeSliceEnd, safeSliceStart } from "./text";
 
 /** 穴埋めの空欄 */
 export const BLANK = "（　　　）";
@@ -12,8 +13,8 @@ const collapse = (s: string) => s.replace(/\s+/g, " ").trim();
 /** 前後の文言で挟んだ穴埋め（例: `…ベクトルが` + 空欄 + `であるための…`） */
 export function cloze(anchor: Anchor): string {
   // Excel のセルなど前後の文言を持たないアンカーは、空欄だけにする
-  const before = "prefix" in anchor ? collapse(anchor.prefix).slice(-CONTEXT_MAX) : "";
-  const after = "suffix" in anchor ? collapse(anchor.suffix).slice(0, CONTEXT_MAX) : "";
+  const before = "prefix" in anchor ? safeSliceEnd(collapse(anchor.prefix), CONTEXT_MAX) : "";
+  const after = "suffix" in anchor ? safeSliceStart(collapse(anchor.suffix), CONTEXT_MAX) : "";
   return `${before ? `…${before}` : ""}${BLANK}${after ? `${after}…` : ""}`;
 }
 

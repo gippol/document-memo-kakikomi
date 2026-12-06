@@ -36,6 +36,8 @@ export interface ViewerHandle {
   /** 範囲の位置情報（Markdown: 行 / Word: 段落・見出し） */
   locate(start: number, end: number): AnchorLocation;
   scrollToRange(start: number, end: number): void;
+  /** スライド番号・ページ番号（1 始まり）の先頭へ移動（文字の無いページ・スライドにも対応） */
+  scrollToUnit(no: number): void;
   /**
    * いま見ている場所（広い順）。全体メモの付け先に使う。
    * PowerPoint: 表示中のスライド / PDF: 画面上部にかかる見出しの節と表示中のページ / Word・Markdown: 画面上部にかかる見出しの節
@@ -80,7 +82,13 @@ function resolveRelative(baseFile: string, src: string): string {
   parts.pop();
   for (const seg of src.split("/")) {
     if (seg === "..") parts.pop();
-    else if (seg && seg !== ".") parts.push(decodeURIComponent(seg));
+    else if (seg && seg !== ".") {
+      try {
+        parts.push(decodeURIComponent(seg));
+      } catch {
+        parts.push(seg);
+      }
+    }
   }
   return parts.join("/");
 }
@@ -178,6 +186,10 @@ export function Viewer(props: Props) {
       const scRect = sc.getBoundingClientRect();
       sc.scrollTo({ top: sc.scrollTop + rect.top - scRect.top - sc.clientHeight / 3, behavior: "smooth" });
     },
+    scrollToUnit(no) {
+      jumpedRef.current = null;
+      goSlide(no);
+    },
   }));
 
   // 描画後のテキストをアンカー基準として親へ渡す
@@ -189,9 +201,12 @@ export function Viewer(props: Props) {
     const ps = pageSpans(bodyRef.current, index);
     setSlides(spans);
     setPages(ps);
+    const maxUnit = spans.length > 0 ? spans.length : ps.length;
+    setCurrentSlide((c) => (maxUnit > 0 ? Math.min(c, maxUnit) : 1));
     // PDF の見出しは構造・しおりから作ったもの（pdf.ts）。左のページ一覧の中に目次として出す
     const hs = spans.length > 0 ? [] : headingSpans(bodyRef.current, index);
     setToc(tocEntries(hs, index.text.length));
+    jumpedRef.current = null;
     setCurrentHeading(0);
     cbRef.current.onTextReady(index.text, spans, ps, hs);
     setTextVersion((v) => v + 1);
@@ -227,9 +242,12 @@ export function Viewer(props: Props) {
     if (doc.kind !== "pdf" || !sc || !body) return;
     const images = doc.images;
     const wanted = new Map<number, HTMLElement>();
+    /** この doc の版で既に描き終えたページ番号（文字の HTML が同じ再読込でも、新しい版の画像を描き直すため img.src は見ない） */
+    const loaded = new Set<number>();
     /** 描けなかった回数。表示欄の近くにあるうちは、少し待って 3 回までやり直す */
     const failures = new Map<number, number>();
     const near = new Set<number>();
+    const retryTimers = new Set<ReturnType<typeof setTimeout>>();
     let busy = false;
     let stopped = false;
     const nearest = () => {
@@ -251,21 +269,26 @@ export function Viewer(props: Props) {
           const [no, section] = next;
           wanted.delete(no);
           const img = section.querySelector<HTMLImageElement>("img.pdf-img");
-          if (!img || img.getAttribute("src")) continue;
+          if (!img || loaded.has(no)) continue;
           try {
             const url = await images.url(no);
-            if (!stopped) img.src = url;
+            if (!stopped) {
+              img.src = url;
+              loaded.add(no);
+            }
           } catch (e) {
             if (stopped) break;
             console.warn(`p.${no} を描けません`, e);
             const n = (failures.get(no) ?? 0) + 1;
             failures.set(no, n);
             if (n < 3) {
-              setTimeout(() => {
+              const t = setTimeout(() => {
+                retryTimers.delete(t);
                 if (stopped || !near.has(no)) return;
                 wanted.set(no, section);
                 void pump();
               }, 1000 * n);
+              retryTimers.add(t);
             }
           }
         }
@@ -294,6 +317,7 @@ export function Viewer(props: Props) {
     return () => {
       stopped = true;
       io.disconnect();
+      retryTimers.forEach(clearTimeout);
     };
   }, [doc, docKey]);
 
@@ -534,7 +558,7 @@ export function Viewer(props: Props) {
           if (a && bodyRef.current?.contains(a)) {
             e.preventDefault();
             const href = a.getAttribute("href") ?? "";
-            if (/^https?:\/\//.test(href)) void openUrl(href);
+            if (/^https?:\/\//i.test(href)) void openUrl(href);
             else if (href.startsWith("#")) bodyRef.current.querySelector(`[id="${CSS.escape(href.slice(1))}"]`)?.scrollIntoView({ block: "center" });
             return;
           }

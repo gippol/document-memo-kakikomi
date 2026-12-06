@@ -15,6 +15,7 @@ export function useShortcuts(opts: { enabled: boolean; canUndo: boolean; onUndo(
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const mod = e.ctrlKey || e.metaKey;
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
         if (isTextInput(e.target) || !canUndo) return;
@@ -22,7 +23,8 @@ export function useShortcuts(opts: { enabled: boolean; canUndo: boolean; onUndo(
         onUndo();
         return;
       }
-      if (mod && e.key.toLowerCase() === "m") {
+      if (mod && !e.altKey && e.key.toLowerCase() === "m") {
+        if (isTextInput(e.target)) return;
         e.preventDefault();
         if (e.shiftKey) onAddPlace();
         else onAddNote();

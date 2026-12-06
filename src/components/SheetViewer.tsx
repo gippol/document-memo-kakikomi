@@ -131,6 +131,11 @@ export function SheetViewer(props: Props) {
     if (!book.sheets.some((s) => s.name === sheetName)) setSheetName(book.sheets[0]?.name ?? "");
   }, [book, sheetName]);
 
+  // 資料が外部で更新されたら、範囲外・結合ズレになり得る選択範囲を消す
+  useEffect(() => {
+    setSel(null);
+  }, [book]);
+
   /** セル要素（結合セルの一部なら結合セル全体の要素） */
   const cellEl = useCallback(
     (r: number, c: number): HTMLElement | null => {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppFooter, type DocSelection } from "./components/AppFooter";
 import { AppHeader } from "./components/AppHeader";
 import { AuthorSetting } from "./components/AuthorSetting";
@@ -56,6 +56,7 @@ export default function App() {
     docs,
     orphans,
     currentPath,
+    pathRef,
     doc,
     docText,
     slides,
@@ -82,9 +83,13 @@ export default function App() {
       undo.dismissToast();
     },
   });
-  const { notesFile, notesError, saveState, saveError, conflictNotice, updateNotes } = notes;
+  const { notesFile, notesRef, notesError, notesErrorRef, notesLoading, notesLoadingRef, saveState, saveError, conflictNotice, updateNotes } = notes;
   const { author, setting: authorSetting, gitName, setSetting: setAuthorSetting } = useAuthor(root);
-  const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || supersedeFor !== null, currentPath, notesFile);
+  const supersedeNote = supersedeFor ? notesFile?.notes.find((n) => n.id === supersedeFor) : undefined;
+  useEffect(() => {
+    if (supersedeFor && !supersedeNote) setSupersedeFor(null);
+  }, [supersedeFor, supersedeNote]);
+  const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || Boolean(supersedeFor && supersedeNote), currentPath, notesFile);
   const due = useDueNotice(root);
 
   // ---------- アンカー解決 ----------
@@ -104,7 +109,11 @@ export default function App() {
 
   /** 表示テキストができて、アンカーを作れる・解決できる */
   const docReady = !!doc && (doc.kind === "xlsx" || docText !== null);
-  const canEdit = docReady && !notesError;
+  const canEdit = docReady && !notesError && !notesLoading;
+  const docReadyRef = useRef(docReady);
+  docReadyRef.current = docReady;
+  const authorRef = useRef(author);
+  authorRef.current = author;
 
   const clearSelection = () => {
     window.getSelection()?.removeAllRanges();
@@ -113,7 +122,7 @@ export default function App() {
 
   /** 現在の資料の範囲からアンカーを作る */
   const makeAnchor = (t: NoteTarget): Anchor | null => {
-    if (!doc || t.kind === "point" || t.kind === "sheet") return null;
+    if (!doc || t.kind === "point" || t.kind === "sheet" || t.kind === "slide" || t.kind === "page") return null;
     if (t.kind === "cell") {
       const sheet = doc.kind === "xlsx" ? doc.book.sheets.find((s) => s.name === t.sheet) : undefined;
       return sheet ? createCellAnchor(sheet, t.range, doc.sha256) : null;
@@ -140,15 +149,16 @@ export default function App() {
   }, [doc, canEdit, setActiveId]);
 
   const saveDraft = (fields: NoteFields, place?: PlaceOption) => {
-    if (!draft || !doc) return;
+    if (!draft || !doc || !canEdit) return;
     const anchor = draft.kind === "place" ? createPlaceAnchor(place ?? { scope: "doc" }, doc.sha256) : makeAnchor(draft);
     if (!anchor) return;
     const now = new Date().toISOString();
     let newId = "";
-    updateNotes((f) => {
+    const ok = updateNotes((f) => {
       newId = nextNoteId(f.notes, f.invalid);
       return { ...f, notes: [...f.notes, { id: newId, ...fieldsPatch(fields), author, createdAt: now, updatedAt: now, anchor }] };
     });
+    if (!ok || !newId) return;
     setDraft(null);
     setActiveId(newId);
     // 追加したノートが絞り込みで隠れないようにする（回は今日の回に切り替える）
@@ -184,6 +194,8 @@ export default function App() {
   const scrollTo = (t: NoteTarget) => {
     if (t.kind === "text") viewerRef.current?.scrollToRange(t.start, t.end);
     else if (t.kind === "point") viewerRef.current?.scrollToRange(t.start, t.start + 1);
+    else if (t.kind === "slide") viewerRef.current?.scrollToUnit(t.slide);
+    else if (t.kind === "page") viewerRef.current?.scrollToUnit(t.page);
     else if (t.kind === "sheet") sheetRef.current?.scrollToRange(t.sheet, { r1: 0, c1: 0, r2: 0, c2: 0 });
     else sheetRef.current?.scrollToRange(t.sheet, t.range);
   };
@@ -210,9 +222,10 @@ export default function App() {
    */
   const setDoneFromBoard = async (item: BoardItem, done: boolean): Promise<string | null> => {
     const now = new Date().toISOString();
-    if (item.docPath !== currentPath) return folderNotes.setDoneInFile(item, done, now, author);
-    if (!canEdit) return "この資料のノートは今は編集できません";
-    updateNotes((f) => setNoteDone(f, item.note.id, done, now, author).file);
+    const by = authorRef.current;
+    if (item.docPath !== pathRef.current) return folderNotes.setDoneInFile(item, done, now, by);
+    if (!docReadyRef.current || notesErrorRef.current || notesLoadingRef.current) return "この資料のノートは今は編集できません";
+    updateNotes((f) => setNoteDone(f, item.note.id, done, now, by).file);
     return null;
   };
 
@@ -221,9 +234,10 @@ export default function App() {
    * 開いている資料はメモリ上のノートを変える（自動保存）。ほかの資料はノートファイルに書き込む
    */
   const gradeCard = async (item: FolderNote, review: Review): Promise<string | null> => {
-    if (item.docPath !== currentPath) return folderNotes.setReviewInFile(item, review);
-    if (!canEdit || !notesFile) return "この資料のノートは今は編集できません";
-    if (!setNoteReview(notesFile, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
+    if (item.docPath !== pathRef.current) return folderNotes.setReviewInFile(item, review);
+    const live = notesRef.current;
+    if (!docReadyRef.current || notesErrorRef.current || notesLoadingRef.current || !live) return "この資料のノートは今は編集できません";
+    if (!setNoteReview(live, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
     updateNotes((f) => setNoteReview(f, item.note.id, review).file);
     return null;
   };
@@ -238,7 +252,6 @@ export default function App() {
     }));
   };
 
-  const supersedeNote = supersedeFor ? notesFile?.notes.find((n) => n.id === supersedeFor) : undefined;
   const pick: PickSupersede | undefined =
     supersedeFor && currentPath && supersedeNote
       ? {
@@ -307,7 +320,7 @@ export default function App() {
     );
 
   useShortcuts({
-    enabled: !exportMode && !boardOpen && !reviewOpen && !supersedeFor,
+    enabled: !exportMode && !boardOpen && !reviewOpen && !pick,
     canUndo: undo.canUndo,
     onUndo: undo.undo,
     onAddNote: startDraft,

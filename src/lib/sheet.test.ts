@@ -123,4 +123,30 @@ describe("セル範囲アンカー", () => {
     const r = resolveCellAnchor(book([["x", "y"], ["z", "w"], ["", "", "4"]]), a);
     expect(r.status).toBe("orphaned");
   });
+
+  it("行が削除されて範囲外になった空セルを ok と誤認しない", () => {
+    const aoa: Aoa = [["項目", "備考"], ["A", "x"], ["B", ""]];
+    const a = createCellAnchor(book(aoa).sheets[0], { r1: 2, c1: 1, r2: 2, c2: 1 }, "v1");
+    const shrunk: Aoa = [["項目", "備考"], ["A", "x"]];
+    expect(resolveCellAnchor(book(shrunk), a).status).toBe("orphaned");
+  });
+
+  it("同じ見出し文字列が別列にある行が近くにあっても、有効な行・列見出しの交点を見つける", () => {
+    const orig: Aoa = [
+      ["項目", "4月", "5月"],
+      ["人件費", "100", "200"],
+    ];
+    const a = createCellAnchor(book(orig).sheets[0], { r1: 1, c1: 1, r2: 1, c2: 1 }, "v1");
+    // 行1 は列2に "人件費" があるが列1より左ではないため無効。行2 は列0に "人件費" があり有効
+    const next: Aoa = [
+      ["項目", "4月", "5月"],
+      ["", "", "人件費"],
+      ["人件費", "999", "888"],
+    ];
+    expect(resolveCellAnchor(book(next), a)).toEqual({
+      status: "fuzzy",
+      sheet: "予算",
+      range: { r1: 2, c1: 1, r2: 2, c2: 1 },
+    });
+  });
 });

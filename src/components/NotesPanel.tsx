@@ -176,6 +176,7 @@ function NoteEditor(props: {
   const level = hasTask(fields.kind) ? KINDS[fields.kind].task.level : "priority";
   // 種類のボタン・担当者・期限の欄にいても Ctrl+Enter / Esc が効くよう、まとめて受ける
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       save();
@@ -273,12 +274,16 @@ function PlaceDraft(props: {
   onCancel(): void;
 }) {
   const [idx, setIdx] = useState(props.places.length - 1);
+  useEffect(() => {
+    setIdx(props.places.length - 1);
+  }, [props.places]);
+  const safeIdx = Math.max(0, Math.min(idx, props.places.length - 1));
   return (
     <>
       <div className="mt-1 flex flex-wrap items-center gap-x-1">
         <span className="text-dim">付け先:</span>
         {props.places.map((p, i) => (
-          <button key={i} type="button" onClick={() => setIdx(i)} className={`btn ${i === idx ? "on" : ""}`}>
+          <button key={i} type="button" onClick={() => setIdx(i)} className={`btn ${i === safeIdx ? "on" : ""}`}>
             {placeLabel(p)}
           </button>
         ))}
@@ -287,7 +292,7 @@ function PlaceDraft(props: {
         initial={{ kind: "memo", comment: "" }}
         saveLabel="追加"
         templates={props.templates}
-        onSave={(f) => props.onSave(f, props.places[idx])}
+        onSave={(f) => props.onSave(f, props.places[safeIdx])}
         onCancel={props.onCancel}
       />
     </>

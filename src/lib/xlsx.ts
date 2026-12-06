@@ -25,6 +25,7 @@ const LOCALE_FORMATS: Record<string, string> = {
  */
 export function xlsxToBook(data: ArrayBuffer): XlsxResult {
   const wb = XLSX.read(new Uint8Array(data), { type: "array", dense: true, cellStyles: true, cellNF: true, cellHTML: false, cellFormula: false });
+  const date1904 = !!wb.Workbook?.WBProps?.date1904;
   const warnings: string[] = [];
   const sheets: Sheet[] = [];
 
@@ -41,7 +42,7 @@ export function xlsxToBook(data: ArrayBuffer): XlsxResult {
     let lastC = -1;
     dense.forEach((row, r) =>
       row?.forEach((cell, c) => {
-        if (cell && fmt(cell) !== "") {
+        if (cell && fmt(cell, date1904) !== "") {
           lastR = Math.max(lastR, r);
           lastC = Math.max(lastC, c);
         }
@@ -75,7 +76,7 @@ export function xlsxToBook(data: ArrayBuffer): XlsxResult {
       let t = "";
       for (let c = 0; c < nCols; c++) {
         const cell = src[c];
-        row[c] = cell ? fmt(cell) : "";
+        row[c] = cell ? fmt(cell, date1904) : "";
         t += cell && (cell.t === "n" || cell.t === "d" || cell.t === "b" || cell.t === "e") ? (cell.t === "d" ? "n" : cell.t) : " ";
       }
       rows.push(row);
@@ -104,11 +105,11 @@ export function xlsxToBook(data: ArrayBuffer): XlsxResult {
   return { book: { sheets }, text, warnings };
 }
 
-function fmt(cell: XLSX.CellObject): string {
+function fmt(cell: XLSX.CellObject, date1904: boolean): string {
   const local = cell.t === "n" && typeof cell.z === "string" ? LOCALE_FORMATS[cell.z] : undefined;
   if (local) {
     try {
-      return XLSX.SSF.format(local, cell.v as number);
+      return XLSX.SSF.format(local, cell.v as number, { date1904 });
     } catch {
       /* 既定の表示にする */
     }

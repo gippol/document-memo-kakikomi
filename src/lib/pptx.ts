@@ -28,6 +28,7 @@ import {
   type TextStyle,
   type Theme,
 } from "./pptxDraw";
+import { safeSliceStart } from "./text";
 
 /**
  * PowerPoint (.pptx) をスライドごとの HTML にする。
@@ -257,7 +258,12 @@ function parasHtml(paras: Para[]): string {
       stack.push(p.bullet);
     } else {
       while (stack.length > lvl + 1) out += `</li></${stack.pop()}>`;
-      out += "</li>";
+      if (stack[stack.length - 1] !== p.bullet) {
+        out += `</li></${stack.pop()}><${p.bullet}>`;
+        stack.push(p.bullet);
+      } else {
+        out += "</li>";
+      }
     }
     out += `<li${p.attrs}>${p.html}`;
   }
@@ -636,8 +642,9 @@ async function shapeBlocks(ctx: Ctx, el: Element): Promise<Block[]> {
       ctx.counts[isMovie ? "media" : "image"] = (ctx.counts[isMovie ? "media" : "image"] ?? 0) + 1;
       if (r && !url && !isMovie) ctx.counts.unsupportedImage = (ctx.counts.unsupportedImage ?? 0) + 1;
       const label = isMovie ? "動画・音声" : "画像";
+      const picPos = pos ?? (ph ? phPosition(ph, [ctx.layout, ctx.master]) : null);
       // 動画・音声は表紙の画像の上に目印を重ねる（再生はできないので）
-      return [{ pos, title: false, html: wrap(ctx, box, isMovie ? "sh sh-pic sh-media" : "sh sh-pic", marker(descr ? `${label}: ${descr}` : label) + img), text: "" }];
+      return [{ pos: picPos, title: false, html: wrap(ctx, box, isMovie ? "sh sh-pic sh-media" : "sh sh-pic", marker(descr ? `${label}: ${descr}` : label) + img), text: "" }];
     }
     case "graphicFrame": {
       if (ctx.deco) return [];
@@ -660,10 +667,14 @@ async function shapeBlocks(ctx: Ctx, el: Element): Promise<Block[]> {
       return [{ pos, title: false, html: wrap(ctx, box, "sh sh-mark", marker("埋め込みオブジェクト")), text: "" }];
     }
     case "AlternateContent": {
-      // 新しい機能の図形は Choice、古い PowerPoint 向けの代替が Fallback に入る
-      const branch = kid(el, "Choice") ?? kid(el, "Fallback");
+      // 新しい機能の図形は Choice、古い PowerPoint 向けの代替が Fallback に入る。Choice が未対応要素なら Fallback を試す
+      const choice = kid(el, "Choice");
+      const fallback = kid(el, "Fallback");
       const out: Block[] = [];
-      for (const c of Array.from(branch?.children ?? [])) out.push(...(await shapeBlocks(ctx, c)));
+      for (const c of Array.from(choice?.children ?? [])) out.push(...(await shapeBlocks(ctx, c)));
+      if (out.length === 0 && fallback) {
+        for (const c of Array.from(fallback.children)) out.push(...(await shapeBlocks(ctx, c)));
+      }
       return out;
     }
     default:
@@ -690,6 +701,7 @@ async function childBlocks(ctx: Ctx, tree: Element, sort = true): Promise<Block[
   const order = blocks.map((b, i) => ({ b, i }));
   order.sort((a, b) => {
     if (a.b.title !== b.b.title) return a.b.title ? -1 : 1;
+    if (!!a.b.pos !== !!b.b.pos) return a.b.pos ? -1 : 1;
     if (a.b.pos && b.b.pos) return a.b.pos.y - b.b.pos.y || a.b.pos.x - b.b.pos.x || a.i - b.i;
     return a.i - b.i;
   });
@@ -740,79 +752,84 @@ async function decoHtml(ctx: Ctx, part: string | null, root: Element | null): Pr
 export async function pptxToHtml(data: ArrayBuffer): Promise<PptxHtml> {
   const zip = await JSZip.loadAsync(data);
   const pkg = new Package(zip);
-  const presPart = "ppt/presentation.xml";
-  const pres = await pkg.xml(presPart);
-  if (!pres) throw new Error("presentation.xml がありません");
-  const presRels = await pkg.rels(presPart);
-  const sldSz = kid(pres, "sldSz");
-  const sw = (num(sldSz, "cx") || DEFAULT_SLIDE.cx) / EMU_PER_PT;
-  const sh = (num(sldSz, "cy") || DEFAULT_SLIDE.cy) / EMU_PER_PT;
+  try {
+    const presPart = "ppt/presentation.xml";
+    const pres = await pkg.xml(presPart);
+    if (!pres) throw new Error("presentation.xml がありません");
+    const presRels = await pkg.rels(presPart);
+    const sldSz = kid(pres, "sldSz");
+    const sw = (num(sldSz, "cx") || DEFAULT_SLIDE.cx) / EMU_PER_PT;
+    const sh = (num(sldSz, "cy") || DEFAULT_SLIDE.cy) / EMU_PER_PT;
 
-  const counts: Record<string, number> = {};
-  const warnings: string[] = [];
-  let html = "";
-  let no = 0;
-  for (const sldId of kids(kid(pres, "sldIdLst"), "sldId")) {
-    const target = presRels.get(rid(sldId, "id") ?? "")?.target;
-    const slide = target ? await pkg.xml(target) : null;
-    if (!target || !slide) continue;
-    no++;
-    const layoutPart = await pkg.relOfType(target, "/slideLayout");
-    const masterPart = layoutPart && (await pkg.relOfType(layoutPart, "/slideMaster"));
-    const layout = layoutPart ? await pkg.xml(layoutPart) : null;
-    const master = masterPart ? await pkg.xml(masterPart) : null;
-    const themePart = masterPart && (await pkg.relOfType(masterPart, "/theme"));
-    // 色の呼び名の対応（bg1 → lt1 など）は、スライド → レイアウトの上書き（clrMapOvr）があればそれ、無ければマスター
-    const override = [slide, layout].map((r) => path(r ?? undefined, "clrMapOvr", "overrideClrMapping")).find(Boolean);
-    const theme = parseTheme(themePart ? await pkg.xml(themePart) : null, override ?? kid(master ?? undefined, "clrMap"));
+    const counts: Record<string, number> = {};
+    const warnings: string[] = [];
+    let html = "";
+    let no = 0;
+    for (const sldId of kids(kid(pres, "sldIdLst"), "sldId")) {
+      const target = presRels.get(rid(sldId, "id") ?? "")?.target;
+      const slide = target ? await pkg.xml(target) : null;
+      if (!target || !slide) continue;
+      no++;
+      const layoutPart = await pkg.relOfType(target, "/slideLayout");
+      const masterPart = layoutPart && (await pkg.relOfType(layoutPart, "/slideMaster"));
+      const layout = layoutPart ? await pkg.xml(layoutPart) : null;
+      const master = masterPart ? await pkg.xml(masterPart) : null;
+      const themePart = masterPart && (await pkg.relOfType(masterPart, "/theme"));
+      // 色の呼び名の対応（bg1 → lt1 など）は、スライド → レイアウトの上書き（clrMapOvr）があればそれ、無ければマスター
+      const override = [slide, layout].map((r) => path(r ?? undefined, "clrMapOvr", "overrideClrMapping")).find(Boolean);
+      const theme = parseTheme(themePart ? await pkg.xml(themePart) : null, override ?? kid(master ?? undefined, "clrMap"));
 
-    const ctx: Ctx = { pkg, part: target, layout, master, pres, theme, counts, xf: IDENTITY, z: { n: 0 }, sw, sh, deco: false };
-    // 飾りはスライドの図形より下に重ねるので先に作る
-    let deco = "";
-    if (slide.getAttribute("showMasterSp") !== "0") {
-      if (layout?.getAttribute("showMasterSp") !== "0") deco += await decoHtml(ctx, masterPart, master);
-      deco += await decoHtml(ctx, layoutPart, layout);
+      const ctx: Ctx = { pkg, part: target, layout, master, pres, theme, counts, xf: IDENTITY, z: { n: 0 }, sw, sh, deco: false };
+      // 飾りはスライドの図形より下に重ねるので先に作る
+      let deco = "";
+      if (slide.getAttribute("showMasterSp") !== "0") {
+        if (layout?.getAttribute("showMasterSp") !== "0") deco += await decoHtml(ctx, masterPart, master);
+        deco += await decoHtml(ctx, layoutPart, layout);
+      }
+      const tree = path(slide, "cSld", "spTree");
+      const blocks = tree ? await childBlocks(ctx, tree) : [];
+      const bg = await background(
+        pkg,
+        [
+          { part: target, root: slide },
+          { part: layoutPart ?? "", root: layout },
+          { part: masterPart ?? "", root: master },
+        ],
+        theme,
+      );
+
+      const title = blocks.find((b) => b.title)?.text.trim() ?? "";
+      const hidden = slide.getAttribute("show") === "0";
+      const attrs =
+        `data-slide="${no}" data-slide-id="${esc(sldId.getAttribute("id") ?? "")}" data-title="${esc(safeSliceStart(title, 80))}"` +
+        (hidden ? " data-hidden" : "");
+      const canvas = `<div class="slide-canvas" style="--sw:${n3(sw)};--shh:${n3(sh)};--bg:${bg}">${deco}${blocks.map((b) => b.html).join("")}</div>`;
+      html += `<section class="slide" ${attrs}>${canvas}${await notesHtml(pkg, target)}</section>`;
     }
-    const tree = path(slide, "cSld", "spTree");
-    const blocks = tree ? await childBlocks(ctx, tree) : [];
-    const bg = await background(
-      pkg,
-      [
-        { part: target, root: slide },
-        { part: layoutPart ?? "", root: layout },
-        { part: masterPart ?? "", root: master },
-      ],
-      theme,
-    );
 
-    const title = blocks.find((b) => b.title)?.text.trim() ?? "";
-    const hidden = slide.getAttribute("show") === "0";
-    const attrs =
-      `data-slide="${no}" data-slide-id="${esc(sldId.getAttribute("id") ?? "")}" data-title="${esc(title.slice(0, 80))}"` +
-      (hidden ? " data-hidden" : "");
-    const canvas = `<div class="slide-canvas" style="--sw:${n3(sw)};--shh:${n3(sh)};--bg:${bg}">${deco}${blocks.map((b) => b.html).join("")}</div>`;
-    html += `<section class="slide" ${attrs}>${canvas}${await notesHtml(pkg, target)}</section>`;
+    if (counts.unsupportedImage) warnings.push(`表示できない形式の画像（EMF など）${counts.unsupportedImage} 個は目印だけを表示しています`);
+    if (counts.chart) warnings.push(`グラフ ${counts.chart} 個は目印だけを表示しています`);
+    if (counts.smartart) warnings.push(`SmartArt ${counts.smartart} 個は文字を取り出せませんでした`);
+    if (counts.media) warnings.push(`動画・音声 ${counts.media} 個は目印だけを表示しています`);
+    if (counts.other) warnings.push(`埋め込みオブジェクト ${counts.other} 個は目印だけを表示しています`);
+
+    const tpl = document.createElement("template");
+    tpl.innerHTML = DOMPurify.sanitize(html, { ADD_TAGS: ["section", "aside"], ADD_ATTR: ["data-hidden", "data-nopos", "data-nowrap", "data-vert", "data-dash", "data-u", "data-fh", "data-fv"] });
+    let i = 0;
+    tpl.content.querySelectorAll(BLOCK_SELECTOR).forEach((el) => el.setAttribute("data-para", String(++i)));
+    // 画像の URL は、ここで作った blob URL か data URL だけ（無害化の後に入れる）
+    const made = new Set(pkg.urls);
+    tpl.content.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
+      const u = img.getAttribute("data-src") ?? "";
+      if (made.has(u) || u.startsWith("data:image/")) img.setAttribute("src", u);
+      img.removeAttribute("data-src");
+    });
+    const out = tpl.innerHTML;
+    let viewKey = out;
+    for (const [u, t] of pkg.urlTargets) viewKey = viewKey.split(u).join(`zip:${t}`);
+    return { html: out, text: tpl.content.textContent ?? "", warnings, slideCount: no, urls: pkg.urls, viewKey };
+  } catch (e) {
+    revokePptxUrls(pkg.urls);
+    throw e;
   }
-
-  if (counts.unsupportedImage) warnings.push(`表示できない形式の画像（EMF など）${counts.unsupportedImage} 個は目印だけを表示しています`);
-  if (counts.chart) warnings.push(`グラフ ${counts.chart} 個は目印だけを表示しています`);
-  if (counts.smartart) warnings.push(`SmartArt ${counts.smartart} 個は文字を取り出せませんでした`);
-  if (counts.media) warnings.push(`動画・音声 ${counts.media} 個は目印だけを表示しています`);
-  if (counts.other) warnings.push(`埋め込みオブジェクト ${counts.other} 個は目印だけを表示しています`);
-
-  const tpl = document.createElement("template");
-  tpl.innerHTML = DOMPurify.sanitize(html, { ADD_TAGS: ["section", "aside"], ADD_ATTR: ["data-hidden", "data-nopos", "data-nowrap", "data-vert", "data-dash", "data-u", "data-fh", "data-fv"] });
-  let i = 0;
-  tpl.content.querySelectorAll(BLOCK_SELECTOR).forEach((el) => el.setAttribute("data-para", String(++i)));
-  // 画像の URL は、ここで作った blob URL か data URL だけ（無害化の後に入れる）
-  const made = new Set(pkg.urls);
-  tpl.content.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
-    const u = img.getAttribute("data-src") ?? "";
-    if (made.has(u) || u.startsWith("data:image/")) img.setAttribute("src", u);
-    img.removeAttribute("data-src");
-  });
-  const out = tpl.innerHTML;
-  let viewKey = out;
-  for (const [u, t] of pkg.urlTargets) viewKey = viewKey.split(u).join(`zip:${t}`);
-  return { html: out, text: tpl.content.textContent ?? "", warnings, slideCount: no, urls: pkg.urls, viewKey };
 }

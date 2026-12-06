@@ -248,10 +248,13 @@ export function parseDue(text: string, today: Date): string | null {
   if (md) {
     const m = Number(md[1]);
     const d = Number(md[2]);
+    // 半年前の日付（対象月の末日を超える日は末日に丸める。例: 8/31 - 6ヶ月 → 2/28）
+    const targetMonthIndex = base.getFullYear() * 12 + base.getMonth() - 6;
+    const sixY = Math.floor(targetMonthIndex / 12);
+    const sixM = ((targetMonthIndex % 12) + 12) % 12 + 1;
+    const sixD = Math.min(base.getDate(), new Date(sixY, sixM, 0).getDate());
     let y = base.getFullYear();
-    const sixMonthsAgo = new Date(base);
-    sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-    if (new Date(y, m - 1, d) < sixMonthsAgo) y += 1;
+    if (y < sixY || (y === sixY && (m < sixM || (m === sixM && d < sixD)))) y += 1;
     const v = `${y}-${pad(m)}-${pad(d)}`;
     return isDueDate(v) ? v : null;
   }
@@ -271,6 +274,7 @@ export function applyShorthand(fields: NoteFields, today: Date): NoteFields {
   const out: NoteFields = { ...fields };
   let rest = fields.comment;
   let found = false;
+  let taskToken = false;
   let level: { value: Priority; field?: LevelField } | null = null;
   for (;;) {
     const m = /^[ \t　]*(\S+)(?:[ \t　]+|\r?\n|$)/.exec(rest);
@@ -282,10 +286,13 @@ export function applyShorthand(fields: NoteFields, today: Date): NoteFields {
       out.kind = KIND_WORDS[body.toLowerCase()];
     } else if (head === "/" && LEVEL_WORDS[body]) {
       level = LEVEL_WORDS[body];
+      taskToken = true;
     } else if (head === "@" && body) {
       out.assignee = m[1].slice(1);
+      taskToken = true;
     } else if (head === "!" && parseDue(body, today)) {
       out.due = parseDue(body, today)!;
+      taskToken = true;
     } else {
       break;
     }
@@ -294,8 +301,7 @@ export function applyShorthand(fields: NoteFields, today: Date): NoteFields {
   }
   if (!found) return fields;
   // 担当者・期限・優先度だけ書いたときは宿題、影響（/大 /小）を書いたときはリスクとみなす
-  const taskSet = out.assignee !== fields.assignee || out.due !== fields.due || level !== null;
-  if (out.kind === "memo" && taskSet) out.kind = level?.field === "impact" ? "risk" : "action";
+  if (out.kind === "memo" && taskToken) out.kind = level?.field === "impact" ? "risk" : "action";
   if (level && hasTask(out.kind)) {
     const field = KINDS[out.kind].task.level;
     out[field] = level.value;

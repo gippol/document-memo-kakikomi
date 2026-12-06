@@ -21,16 +21,19 @@ export function OrphanNotes({ orphans, docs, onRelink }: Props) {
 
   if (orphans.length === 0) return null;
 
+  const validTarget = docs.some((d) => d.path === target) ? target : "";
+
   const toggle = (path: string) => {
+    if (busy) return;
     setOpen((p) => (p === path ? null : path));
     setTarget("");
   };
 
   const run = async (from: string) => {
-    if (!target) return;
+    if (!validTarget || busy) return;
     setBusy(true);
     try {
-      await onRelink(from, target);
+      await onRelink(from, validTarget);
       setOpen(null);
       setTarget("");
     } finally {
@@ -45,11 +48,12 @@ export function OrphanNotes({ orphans, docs, onRelink }: Props) {
       </p>
       {orphans.map((o) => {
         const candidates = open === o.path ? relinkCandidates(o.path, docs) : [];
-        const targetDoc = docs.find((d) => d.path === target);
+        const targetDoc = docs.find((d) => d.path === validTarget);
         return (
           <div key={o.path}>
             <button
               onClick={() => toggle(o.path)}
+              disabled={busy}
               className={`flex w-full gap-[1ch] px-1 text-left hover:bg-hl ${open === o.path ? "text-bright" : ""}`}
               title={`${o.path}（この資料が見つかりません）`}
             >
@@ -64,7 +68,8 @@ export function OrphanNotes({ orphans, docs, onRelink }: Props) {
                   <button
                     key={c.doc.path}
                     onClick={() => setTarget(c.doc.path)}
-                    className={`flex w-full gap-[1ch] px-1 text-left hover:bg-hl ${target === c.doc.path ? "bg-fg text-bg" : ""}`}
+                    disabled={busy}
+                    className={`flex w-full gap-[1ch] px-1 text-left hover:bg-hl ${validTarget === c.doc.path ? "bg-fg text-bg" : ""}`}
                     title={c.doc.path}
                   >
                     <span className="truncate">{c.doc.path}</span>
@@ -72,8 +77,9 @@ export function OrphanNotes({ orphans, docs, onRelink }: Props) {
                   </button>
                 ))}
                 <select
-                  value={candidates.some((c) => c.doc.path === target) ? "" : target}
+                  value={candidates.some((c) => c.doc.path === validTarget) ? "" : validTarget}
                   onChange={(e) => setTarget(e.target.value)}
+                  disabled={busy}
                   className="w-full border border-line bg-bg text-fg"
                 >
                   <option value="">{candidates.length > 0 ? "その他の資料..." : "資料を選択..."}</option>
@@ -90,10 +96,10 @@ export function OrphanNotes({ orphans, docs, onRelink }: Props) {
                   </p>
                 )}
                 <div className="flex gap-1">
-                  <button onClick={() => void run(o.path)} disabled={!target || busy} className="btn">
+                  <button onClick={() => void run(o.path)} disabled={!validTarget || busy} className="btn">
                     {busy ? "付け替え中..." : "付け替え"}
                   </button>
-                  <button onClick={() => toggle(o.path)} className="btn">
+                  <button onClick={() => toggle(o.path)} disabled={busy} className="btn">
                     やめる
                   </button>
                 </div>

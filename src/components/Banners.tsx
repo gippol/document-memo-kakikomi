@@ -23,13 +23,11 @@ export function Banners(props: {
   const { stale } = props;
   return (
     <>
-      {props.errors
-        .filter((m): m is string => !!m)
-        .map((m) => (
-          <div key={m} className="border-b border-line px-3 py-1 text-bright">
-            [!] {m}
-          </div>
-        ))}
+      {[...new Set(props.errors.filter((m): m is string => !!m))].map((m) => (
+        <div key={m} className="border-b border-line px-3 py-1 text-bright">
+          [!] {m}
+        </div>
+      ))}
       {props.notice && (
         <div className="flex items-start gap-2 border-b border-line px-3 py-1">
           <span className="min-w-0 flex-1">[i] {props.notice}</span>

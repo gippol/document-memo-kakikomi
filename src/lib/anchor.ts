@@ -1,4 +1,5 @@
 import DiffMatchPatch from "diff-match-patch";
+import { safeSliceEnd, safeSliceStart } from "./text";
 
 /** 資料上の位置（人間・Git 差分向けの参考情報。再アンカーには使わない） */
 export interface AnchorLocation {
@@ -61,8 +62,8 @@ export function createAnchor(
   return {
     type: "text",
     quote: text.slice(start, end),
-    prefix: text.slice(Math.max(0, start - CONTEXT_LENGTH), start),
-    suffix: text.slice(end, end + CONTEXT_LENGTH),
+    prefix: safeSliceEnd(text.slice(0, start), CONTEXT_LENGTH),
+    suffix: safeSliceStart(text.slice(end), CONTEXT_LENGTH),
     start,
     end,
     lineStart: loc?.lineStart,
@@ -116,7 +117,7 @@ function fuzzyFind(text: string, pattern: string, loc: number): number {
   const dmp = new DiffMatchPatch();
   dmp.Match_Threshold = 0.35;
   dmp.Match_Distance = 5000;
-  const p = pattern.slice(0, dmp.Match_MaxBits);
+  const p = safeSliceStart(pattern, dmp.Match_MaxBits);
   return dmp.match_main(text, p, Math.max(0, Math.min(loc, text.length)));
 }
 
@@ -147,15 +148,24 @@ export function resolveAnchor(text: string, anchor: TextAnchor, scope?: Scope | 
   const hits = findAll(text, quote);
   if (hits.length > 0) {
     let best = hits[0];
-    let bestScore = -Infinity;
+    let bestScope = false;
+    let bestCtx = -1;
+    let bestDist = Infinity;
     for (const h of hits) {
-      const score =
-        (inScope(h, h + quote.length) ? 1e9 : 0) +
-        contextScore(text, anchor, h, h + quote.length) * 1000 -
-        Math.abs(h - anchor.start);
-      if (score > bestScore) {
-        bestScore = score;
+      const sc = inScope(h, h + quote.length);
+      const ctx = contextScore(text, anchor, h, h + quote.length);
+      const dist = Math.abs(h - anchor.start);
+      if (
+        sc !== bestScope
+          ? sc
+          : ctx !== bestCtx
+            ? ctx > bestCtx
+            : dist < bestDist
+      ) {
         best = h;
+        bestScope = sc;
+        bestCtx = ctx;
+        bestDist = dist;
       }
     }
     const status = best === anchor.start ? "ok" : "moved";
@@ -167,11 +177,11 @@ export function resolveAnchor(text: string, anchor: TextAnchor, scope?: Scope | 
   const loc = scope && !inScope(anchor.start, anchor.start) ? scope.start : anchor.start;
   const head = fuzzyFind(text, quote, loc);
   if (head !== -1) {
-    const tailPattern = quote.slice(-32);
+    const tailPattern = safeSliceEnd(quote, 32);
     const tailLoc = head + quote.length - tailPattern.length;
     const tail = quote.length <= 32 ? head : fuzzyFind(text, tailPattern, tailLoc);
     if (tail !== -1 && tail >= head) {
-      const end = Math.min(text.length, tail + Math.min(32, quote.length));
+      const end = Math.min(text.length, tail + tailPattern.length);
       const len = end - head;
       if (len >= quote.length * 0.5 && len <= quote.length * 1.5) {
         return { status: "fuzzy", start: head, end };

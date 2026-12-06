@@ -1,5 +1,6 @@
 import type { AnchorLocation, Scope } from "./anchor";
 import type { HeadingSpan } from "./place";
+import { safeSliceStart } from "./text";
 
 /** 表示 DOM ⇔ テキストオフセットの変換ヘルパー */
 
@@ -178,7 +179,7 @@ export function pageSpans(root: Element, index: Pick<TextIndex, "offsetOf"> = { 
  * （行き先の文字は見出しの一部だけのことがあるため）
  */
 export function headingText(h: Element): string {
-  return ((h as HTMLElement).dataset?.title || h.textContent || "").trim().slice(0, 60);
+  return safeSliceStart(((h as HTMLElement).dataset?.title || h.textContent || "").trim(), 60);
 }
 
 /** 見出し（h1〜h6）の文言と表示テキスト上の位置。文言は locateInHtml の heading と同じ */
@@ -219,7 +220,7 @@ export function locateInHtml(root: Element, range: Range): AnchorLocation {
     const title = slide.dataset.title || `スライド ${slide.dataset.slide}`;
     return {
       paragraph: block ? Number(block.dataset.para) : undefined,
-      heading: (el?.closest(".slide-notes") ? `${title}（発表者ノート）` : title).slice(0, 60),
+      heading: safeSliceStart(el?.closest(".slide-notes") ? `${title}（発表者ノート）` : title, 60),
       slide: Number(slide.dataset.slide),
       slideId: Number(slide.dataset.slideId) || undefined,
     };

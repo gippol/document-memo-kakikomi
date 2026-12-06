@@ -53,6 +53,7 @@ export function DecisionLedger({ data, today, onJump, pick }: Props) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               // Esc は検索語があれば消すだけ（ダイアログは閉じない）
               if (e.key === "Escape" && query) {
                 e.preventDefault();
