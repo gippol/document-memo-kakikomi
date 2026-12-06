@@ -354,3 +354,7 @@ pdf.js の補助データは Adobe CMaps（BSD-3-Clause）、PDFium の JBIG2（
 ## 今後の拡張
 
 予定している機能と進み具合は `TASKS.md` にまとめています。
+
+## 生成AI
+
+このアプリは生成AIの支援をとても受けています
