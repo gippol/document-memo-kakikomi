@@ -1,8 +1,9 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import { trimRange, type AnchorLocation } from "../lib/anchor";
 import type { TextDoc } from "../lib/document";
 import { headingElements, headingSpans, linesOfRange, locateInHtml, pageSpans, slideSpans, TextIndex, type PageSpan, type SlideSpan } from "../lib/dom";
@@ -10,6 +11,8 @@ import { NOTE_KINDS, type NoteKind } from "../lib/noteMeta";
 import type { HeadingSpan, PlaceOption } from "../lib/place";
 import { LS_KEYS, lsGet, lsSet } from "../lib/storage";
 import { lastAtOrAbove, notesPerEntry, tocByPage, tocEntries, topOf, type TocEntry } from "../lib/toc";
+import { clampFloatPos, DOC_ZOOM_STEPS, PDF_ZOOM_STEPS, pdfScaleOf, stepZoom } from "../lib/viewerPrefs";
+import { ViewerBar } from "./ViewerBar";
 
 export interface HighlightSpec {
   id: string;
@@ -58,6 +61,7 @@ interface Props {
   onSelectionChange(sel: TextSelection | null): void;
   onAddNote(): void;
   onClickOffset(offset: number): void;
+  prefs: ViewerPrefs;
 }
 
 /** hast の要素に元 Markdown の行番号を data-sl / data-el として付与する */
@@ -131,11 +135,12 @@ function setHighlight(name: string, ranges: Range[], priority: number) {
 }
 
 export function Viewer(props: Props) {
-  const { ref, doc, docAbsPath, highlights, activeId, pending } = props;
+  const { ref, doc, docAbsPath, highlights, activeId, pending, prefs } = props;
   const docKey = doc.kind === "markdown" ? doc.content : doc.html;
   const scrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [floatPos, setFloatPos] = useState<{ top: number; left: number } | null>(null);
+  const [pdfFitPct, setPdfFitPct] = useState(100);
   const [textVersion, setTextVersion] = useState(0);
   const [slides, setSlides] = useState<SlideSpan[]>([]);
   const [pages, setPages] = useState<PageSpan[]>([]);
@@ -213,7 +218,7 @@ export function Viewer(props: Props) {
     setFloatPos(null);
   }, [docKey]);
 
-  // PDF: ページの幅を表示欄の幅に合わせる（文字の層も CSS の --total-scale-factor で一緒に伸び縮みする）
+  // PDF: 表示倍率（幅合わせ / 手動ズーム）を --total-scale-factor に反映する（文字の層も一緒に伸び縮みする）
   useEffect(() => {
     const sc = scrollRef.current;
     const body = bodyRef.current;
@@ -223,19 +228,43 @@ export function Viewer(props: Props) {
       ...Array.from(body.querySelectorAll<HTMLElement>("section[data-page]"), (s) => Number(s.style.getPropertyValue("--page-w")) || 0),
     );
     if (!pageW) return;
-    const fit = () => {
+    const apply = () => {
       const pad = parseFloat(getComputedStyle(body).paddingLeft) + parseFloat(getComputedStyle(body).paddingRight);
-      const scale = Math.min(2, Math.max(0.4, (sc.clientWidth - pad) / pageW));
+      const { scale, pct } = pdfScaleOf(prefs.pdfZoom, sc.clientWidth, pad, pageW);
       body.style.setProperty("--total-scale-factor", scale.toFixed(3));
+      setPdfFitPct(pct);
     };
-    fit();
-    const ro = new ResizeObserver(fit);
+    apply();
+    if (prefs.pdfZoom !== "fit") return;
+    const ro = new ResizeObserver(apply);
     ro.observe(sc);
     return () => ro.disconnect();
-  }, [doc.kind, docKey]);
+  }, [doc.kind, docKey, prefs.pdfZoom]);
+
+  // PowerPoint（図モード）: 手動ズーム時は表示欄の幅を基準に拡大・縮小する
+  useEffect(() => {
+    const sc = scrollRef.current;
+    const body = bodyRef.current;
+    if (doc.kind !== "pptx" || pptxView !== "layout" || !sc || !body) return;
+    if (prefs.docZoom === 100) {
+      body.style.removeProperty("--pptx-base-w");
+      return;
+    }
+    const update = () => {
+      const baseW = Math.min(1100, Math.max(320, sc.clientWidth));
+      body.style.setProperty("--pptx-base-w", `${baseW}px`);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(sc);
+    return () => {
+      ro.disconnect();
+      body.style.removeProperty("--pptx-base-w");
+    };
+  }, [doc.kind, docKey, pptxView, prefs.docZoom]);
 
   // PDF: ページ画像は、表示欄とその上下 1 画面分にあるページだけ描く（全ページ描くと大きい PDF で十数秒かかる）。
-  // 一度に 1 ページずつ、表示欄の中心に近いページから描く。描く前のページは白い枠だけ（大きさは CSS で決まる）
+  // 一度に 1 ページずつ、表示欄の中心に近いページから描く。未描画ページは CSS（::before）で読み込み表示を出す
   useEffect(() => {
     const sc = scrollRef.current;
     const body = bodyRef.current;
@@ -250,6 +279,10 @@ export function Viewer(props: Props) {
     const retryTimers = new Set<ReturnType<typeof setTimeout>>();
     let busy = false;
     let stopped = false;
+    body.querySelectorAll<HTMLElement>("section[data-page]").forEach((s) => {
+      delete s.dataset.pageState;
+      s.querySelector<HTMLImageElement>("img.pdf-img")?.removeAttribute("src");
+    });
     const nearest = () => {
       const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2;
       let best: [number, HTMLElement] | null = null;
@@ -273,7 +306,15 @@ export function Viewer(props: Props) {
           try {
             const url = await images.url(no);
             if (!stopped) {
+              const markLoaded = () => {
+                if (!stopped) section.dataset.pageState = "loaded";
+              };
+              img.onload = markLoaded;
+              img.onerror = () => {
+                if (!stopped) section.dataset.pageState = "error";
+              };
               img.src = url;
+              if (img.complete && img.naturalWidth > 0) markLoaded();
               loaded.add(no);
             }
           } catch (e) {
@@ -289,6 +330,8 @@ export function Viewer(props: Props) {
                 void pump();
               }, 1000 * n);
               retryTimers.add(t);
+            } else {
+              section.dataset.pageState = "error";
             }
           }
         }
@@ -318,6 +361,10 @@ export function Viewer(props: Props) {
       stopped = true;
       io.disconnect();
       retryTimers.forEach(clearTimeout);
+      body.querySelectorAll<HTMLImageElement>("img.pdf-img").forEach((img) => {
+        img.onload = null;
+        img.onerror = null;
+      });
     };
   }, [doc, docKey]);
 
@@ -386,12 +433,19 @@ export function Viewer(props: Props) {
         return;
       }
       const rects = range.getClientRects();
-      const last = rects[rects.length - 1] ?? range.getBoundingClientRect();
+      const first = rects[0] ?? range.getBoundingClientRect();
+      const last = rects[rects.length - 1] ?? first;
       const scRect = sc.getBoundingClientRect();
-      setFloatPos({
-        top: last.bottom - scRect.top + sc.scrollTop + 6,
-        left: Math.min(last.right - scRect.left + sc.scrollLeft, sc.clientWidth - 160),
-      });
+      setFloatPos(
+        clampFloatPos(
+          {
+            top: first.top - scRect.top + sc.scrollTop,
+            bottom: last.bottom - scRect.top + sc.scrollTop,
+            left: last.right - scRect.left + sc.scrollLeft,
+          },
+          { scrollLeft: sc.scrollLeft, scrollTop: sc.scrollTop, clientWidth: sc.clientWidth, clientHeight: sc.clientHeight },
+        ),
+      );
       cbRef.current.onSelectionChange({ start, end, quote: text.slice(start, end) });
     };
     document.addEventListener("selectionchange", onChange);
@@ -490,15 +544,61 @@ export function Viewer(props: Props) {
     return m;
   }, [highlights, slides, pages]);
 
+  const isPdf = doc.kind === "pdf";
+  const zoomPct = isPdf ? (prefs.pdfZoom === "fit" ? pdfFitPct : prefs.pdfZoom) : prefs.docZoom;
+  const zoomSteps = isPdf ? PDF_ZOOM_STEPS : DOC_ZOOM_STEPS;
+  const onZoomStep = (dir: -1 | 1) => {
+    setFloatPos(null);
+    const next = stepZoom(zoomPct, dir, zoomSteps);
+    if (isPdf) prefs.setPdfZoom(next);
+    else prefs.setDocZoom(next);
+  };
+  const onZoomReset = () => {
+    setFloatPos(null);
+    if (isPdf) prefs.setPdfZoom(100);
+    else prefs.setDocZoom(100);
+  };
+  const onZoomFit = isPdf
+    ? () => {
+        setFloatPos(null);
+        prefs.setPdfZoom("fit");
+      }
+    : undefined;
+  const barStatus =
+    doc.kind === "pdf" && pages.length > 0
+      ? `p.${currentSlide} / ${pages.length}`
+      : doc.kind === "pptx" && slides.length > 0
+        ? `スライド ${currentSlide} / ${slides.length}`
+        : toc[currentHeading]
+          ? `§ ${toc[currentHeading].text}`
+          : undefined;
+  const bodyStyle: CSSProperties | undefined =
+    doc.kind !== "pdf" ? ({ "--doc-zoom": String(prefs.docZoom / 100) } as CSSProperties) : undefined;
+
   const view = (
-    <div
-      ref={scrollRef}
-      className="relative h-full min-w-0 flex-1 overflow-auto bg-paper"
-      onScroll={onScroll}
-      onWheel={releaseJump}
-      onPointerDown={releaseJump}
-      onKeyDown={releaseJump}
-    >
+    <div className="flex h-full min-w-0 flex-1 flex-col">
+      <ViewerBar
+        status={barStatus}
+        zoomPct={zoomPct}
+        minPct={zoomSteps[0]}
+        maxPct={zoomSteps[zoomSteps.length - 1]}
+        isFit={isPdf ? prefs.pdfZoom === "fit" : undefined}
+        onZoomOut={() => onZoomStep(-1)}
+        onZoomIn={() => onZoomStep(1)}
+        onZoomReset={onZoomReset}
+        onZoomFit={onZoomFit}
+        paperTone={prefs.paperTone}
+        onToggleTone={prefs.togglePaperTone}
+        toneTitle={doc.kind === "pdf" || (doc.kind === "pptx" && pptxView === "layout") ? "背景の明るさを切り替え（明 / 暗）" : "紙面の明るさを切り替え（明 / 暗）"}
+      />
+      <div
+        ref={scrollRef}
+        className={`relative min-h-0 flex-1 overflow-auto bg-paper ${prefs.paperTone === "dark" ? "paper-dark" : ""}`}
+        onScroll={onScroll}
+        onWheel={releaseJump}
+        onPointerDown={releaseJump}
+        onKeyDown={releaseJump}
+      >
       {doc.kind === "markdown" && doc.encoding !== "UTF-8" && (
         <p className="mx-auto max-w-[820px] px-12 pt-3 text-xs text-ink-dim">文字コード: {doc.encoding} として表示しています</p>
       )}
@@ -551,6 +651,8 @@ export function Viewer(props: Props) {
         key={doc.kind}
         ref={bodyRef}
         className={`doc doc-${doc.kind}${doc.kind === "pptx" ? ` pptx-${pptxView}` : ""}`}
+        data-zoomed={doc.kind === "pptx" && pptxView === "layout" && prefs.docZoom !== 100 ? "1" : undefined}
+        style={bodyStyle}
         {...(doc.kind !== "markdown" ? { dangerouslySetInnerHTML: { __html: doc.html } } : {})}
         onClick={(e) => {
           // リンク: 外部 URL はブラウザで開き、文書内リンク（脚注など）はスクロール
@@ -572,7 +674,7 @@ export function Viewer(props: Props) {
       </div>
       {floatPos && (
         <button
-          className="btn absolute z-10 border border-fg bg-bg"
+          className="btn absolute z-10 border border-fg bg-bg shadow-[0_4px_14px_rgba(0,0,0,0.45)]"
           style={{ top: floatPos.top, left: floatPos.left }}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => props.onAddNote()}
@@ -580,6 +682,7 @@ export function Viewer(props: Props) {
           + ノート (Ctrl+M)
         </button>
       )}
+      </div>
     </div>
   );
 

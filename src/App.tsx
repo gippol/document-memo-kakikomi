@@ -21,6 +21,7 @@ import { usePaneLayout, PANE_MIN } from "./hooks/usePaneLayout";
 import { usePendingJump } from "./hooks/usePendingJump";
 import { useRedSheet } from "./hooks/useRedSheet";
 import { useShortcuts } from "./hooks/useShortcuts";
+import { useViewerPrefs } from "./hooks/useViewerPrefs";
 import { useWorkspace } from "./hooks/useWorkspace";
 import { createAnchor } from "./lib/anchor";
 import { setNoteDone, type BoardItem, type FolderNote } from "./lib/board";
@@ -47,6 +48,7 @@ export default function App() {
   const [supersedeFor, setSupersedeFor] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(true);
   const { layout, toggleLayout, paneSize, splitRef, startResize } = usePaneLayout();
+  const viewerPrefs = useViewerPrefs();
 
   const viewerRef = useRef<ViewerHandle>(null);
   const sheetRef = useRef<SheetViewerHandle>(null);
@@ -392,6 +394,7 @@ export default function App() {
                 onSelectionChange={(s) => setSelection(s && { kind: "cell", ...s })}
                 onAddNote={startDraft}
                 onClickCell={onClickCell}
+                prefs={viewerPrefs}
               />
             ) : doc && currentPath && doc.kind !== "xlsx" ? (
               <Viewer
@@ -406,6 +409,7 @@ export default function App() {
                 onSelectionChange={(s) => setSelection(s && { kind: "text", ...s })}
                 onAddNote={startDraft}
                 onClickOffset={onClickOffset}
+                prefs={viewerPrefs}
               />
             ) : (
               <div className="flex h-full items-center justify-center text-dim">-- 左の一覧から資料を選択 --</div>
