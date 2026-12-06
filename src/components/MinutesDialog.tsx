@@ -49,7 +49,7 @@ export function MinutesDialog({ root, docPath, views, session: initialSession, m
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
         onClose();
       }

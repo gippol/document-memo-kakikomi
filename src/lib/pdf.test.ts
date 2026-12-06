@@ -222,4 +222,12 @@ describe("createPageImages", () => {
     finish(png());
     await expect(late).rejects.toThrow();
   });
+
+  it("dispose 後に url() を呼んでも render を起動せず即座に失敗する", async () => {
+    const render = vi.fn(async () => png());
+    const images = createPageImages({ render, urls: fakeUrls().api });
+    images.dispose();
+    await expect(images.url(1)).rejects.toThrow();
+    expect(render).not.toHaveBeenCalled();
+  });
 });

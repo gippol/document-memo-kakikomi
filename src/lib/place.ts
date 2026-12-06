@@ -77,7 +77,11 @@ export function createPlaceAnchor(p: PlaceOption, sourceSha256: string): PlaceAn
   return a;
 }
 
-export type PlaceTarget = { kind: "point"; start: number } | { kind: "sheet"; sheet: string };
+export type PlaceTarget =
+  | { kind: "point"; start: number }
+  | { kind: "sheet"; sheet: string }
+  | { kind: "slide"; slide: number }
+  | { kind: "page"; page: number };
 
 export interface ResolvedPlace {
   found: boolean;
@@ -101,14 +105,14 @@ export function resolvePlace(a: PlaceAnchor, ctx: PlaceContext): ResolvedPlace {
       return {
         found: true,
         place: { scope: "slide", slide: s.no, slideId: s.id, heading: s.title || undefined },
-        target: { kind: "point", start: s.start },
+        target: { kind: "slide", slide: s.no },
         sortKey: s.start - 0.5,
       };
     }
     case "page": {
       const p = ctx.pages.find((x) => x.no === a.page);
       if (!p) return lost;
-      return { found: true, place: a, target: { kind: "point", start: p.start }, sortKey: p.start - 0.5 };
+      return { found: true, place: a, target: { kind: "page", page: p.no }, sortKey: p.start - 0.5 };
     }
     case "sheet": {
       const idx = ctx.sheets.indexOf(a.sheet ?? "");

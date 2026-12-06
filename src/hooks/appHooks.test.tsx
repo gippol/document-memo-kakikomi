@@ -147,12 +147,18 @@ describe("useShortcuts", () => {
     expect(h.onUndo).toHaveBeenCalledTimes(1);
   });
 
-  it("入力欄の Ctrl+Z は入力の取り消しのまま（横取りしない）", () => {
+  it("入力欄の Ctrl+Z / Ctrl+M・IME 変換中・Alt 併用は横取りしない", () => {
     const h = setup();
     const input = document.createElement("textarea");
     document.body.appendChild(input);
     press("z", { ctrlKey: true }, input);
+    press("m", { ctrlKey: true }, input);
+    press("M", { ctrlKey: true, shiftKey: true }, input);
+    press("m", { ctrlKey: true, isComposing: true });
+    press("m", { ctrlKey: true, altKey: true });
     expect(h.onUndo).not.toHaveBeenCalled();
+    expect(h.onAddNote).not.toHaveBeenCalled();
+    expect(h.onAddPlace).not.toHaveBeenCalled();
     input.remove();
   });
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import {
   BOARD_KIND_NAME,
@@ -67,6 +67,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
   /** 直前に完了・回答済みにしたもの（元に戻せる） */
   const [lastDone, setLastDone] = useState<BoardItem | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const todayStr = formatDate(today);
 
@@ -94,12 +95,20 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
   };
 
   const setDone = async (item: BoardItem, done: boolean) => {
+    if (busyRef.current) return;
     const key = `${item.docPath}#${item.note.id}`;
+    busyRef.current = true;
     setBusy(key);
-    const err = await onSetDone(item, done);
-    setBusy(null);
-    setError(err);
-    if (!err) setLastDone(done ? item : null);
+    try {
+      const err = await onSetDone(item, done);
+      setError(err);
+      if (!err) setLastDone(done ? item : null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
   };
 
   return (
@@ -168,6 +177,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
                     todayStr={todayStr}
                     onJump={onJump}
                     busy={busy === key}
+                    disabled={busy !== null}
                     onDone={() => void setDone(i, true)}
                   />
                 );
@@ -190,7 +200,7 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
                   {DONE_LABEL[lastDone.kind]}にしました: <span className="text-bright">{firstLine(itemText(lastDone))}</span>
                   <span className="text-dim"> （{lastDone.docPath}）</span>
                 </span>
-                <button onClick={() => void setDone(lastDone, false)} className="btn shrink-0">
+                <button onClick={() => void setDone(lastDone, false)} disabled={busy !== null} className="btn shrink-0">
                   元に戻す
                 </button>
               </>
@@ -231,6 +241,7 @@ function TaskRow({
   todayStr,
   onJump,
   busy,
+  disabled,
   onDone,
 }: {
   item: BoardItem;
@@ -238,6 +249,7 @@ function TaskRow({
   todayStr: string;
   onJump(i: FolderNote): void;
   busy: boolean;
+  disabled: boolean;
   onDone(): void;
 }) {
   const n = item.note;
@@ -252,7 +264,7 @@ function TaskRow({
       action={
         <button
           onClick={onDone}
-          disabled={busy || !item.docExists}
+          disabled={disabled || !item.docExists}
           className="btn shrink-0"
           title={`${doneLabel}にします（${item.docPath} のノートファイルに保存します）`}
         >

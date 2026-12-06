@@ -27,7 +27,7 @@ describe("全体メモの付け先", () => {
     const a = createPlaceAnchor({ scope: "slide", slide: 5, slideId: 300, heading: "旧タイトル" }, "x");
     expect(a.quote).toBe("旧タイトル");
     const r = resolvePlace(a, ctx);
-    expect(r).toMatchObject({ found: true, place: { slide: 2, heading: "体制" }, target: { kind: "point", start: 40 } });
+    expect(r).toMatchObject({ found: true, place: { slide: 2, heading: "体制" }, target: { kind: "slide", slide: 2 } });
     expect(r.sortKey).toBeLessThan(40);
     expect(resolvePlace({ ...a, slideId: 999 }, ctx).found).toBe(false);
   });
@@ -35,7 +35,7 @@ describe("全体メモの付け先", () => {
   it("PDF のページは番号で探す", () => {
     const a = createPlaceAnchor({ scope: "page", page: 2 }, "x");
     expect(a).toMatchObject({ scope: "page", page: 2, quote: "p.2" });
-    expect(resolvePlace(a, ctx)).toMatchObject({ found: true, place: { page: 2 }, target: { kind: "point", start: 50 }, sortKey: 49.5 });
+    expect(resolvePlace(a, ctx)).toMatchObject({ found: true, place: { page: 2 }, target: { kind: "page", page: 2 }, sortKey: 49.5 });
     expect(resolvePlace(createPlaceAnchor({ scope: "page", page: 9 }, "x"), ctx).found).toBe(false);
     expect(placeLabel({ scope: "page", page: 2 })).toBe("ページ 2");
   });

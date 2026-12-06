@@ -15,33 +15,45 @@ export function useFolderNotes(root: string | null, open: boolean, currentPath: 
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef(root);
   rootRef.current = root;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const reqSeq = useRef(0);
 
   const reload = useCallback(async () => {
     const r = rootRef.current;
-    if (!r) return;
+    if (!r || !openRef.current) return;
+    const seq = ++reqSeq.current;
     try {
       const list = await api.listAllNotes(r);
-      if (rootRef.current !== r) return;
+      if (seq !== reqSeq.current || !openRef.current || rootRef.current !== r) return;
       setEntries(list);
       setError(null);
     } catch (e) {
+      if (seq !== reqSeq.current || !openRef.current || rootRef.current !== r) return;
       setError(errMsg(e));
     }
   }, []);
 
   useEffect(() => {
     if (!open) {
+      ++reqSeq.current;
       setEntries(null);
+      setError(null);
       return;
     }
+    setError(null);
     void reload();
+    let alive = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const un = api.onFsChanged((paths) => {
-      if (!paths.some((p) => p.endsWith(NOTES_SUFFIX))) return;
+      if (!alive || !paths.some((p) => p.endsWith(NOTES_SUFFIX))) return;
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => void reload(), 300);
+      timer = setTimeout(() => {
+        if (alive) void reload();
+      }, 300);
     });
     return () => {
+      alive = false;
       if (timer) clearTimeout(timer);
       void un.then((f) => f());
     };

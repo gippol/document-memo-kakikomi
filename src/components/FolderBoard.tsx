@@ -45,7 +45,7 @@ export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, erro
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
         e.preventDefault();
         onClose();
       }

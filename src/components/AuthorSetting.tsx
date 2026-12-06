@@ -29,6 +29,7 @@ export function AuthorSetting(props: {
           maxLength={AUTHOR_MAX}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter") done(value);
             else if (e.key === "Escape") setEditing(false);
           }}

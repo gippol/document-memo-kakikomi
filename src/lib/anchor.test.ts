@@ -130,4 +130,25 @@ describe("notesFile", () => {
     // 書き戻しても失われない
     expect(JSON.parse(serializeNotesFile(parsed)).notes.slice(2)).toEqual(broken);
   });
+
+  it("大きな文書でも距離より文脈一致を優先する", () => {
+    const pad = "あ".repeat(80_000);
+    const oldDoc = `A節: 重要な文言 です。${pad}`;
+    const a = anchorFor(oldDoc, "重要な文言");
+    // 元の位置付近に無関係な同語があり、末尾に元の文脈付きで移動したケース
+    const newDoc = `X節: 重要な文言 かな。${pad}A節: 重要な文言 です。`;
+    const res = resolveAnchor(newDoc, a);
+    expect(res.status).toBe("moved");
+    expect(newDoc.slice(res.start - 4, res.end + 3)).toBe("A節: 重要な文言 です");
+  });
+
+  it("前後の文脈に絵文字が掛かっても孤立サロゲートを作らない", () => {
+    const before = "あ".repeat(5) + "📌" + "い".repeat(31);
+    const after = "う".repeat(31) + "📌" + "え".repeat(5);
+    const text = `${before}対象${after}`;
+    const a = anchorFor(text, "対象");
+    const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(lone.test(a.prefix)).toBe(false);
+    expect(lone.test(a.suffix)).toBe(false);
+  });
 });

@@ -7,12 +7,13 @@
 /** 名前の長さの上限（一覧の見出しの行に収まるように） */
 export const AUTHOR_MAX = 40;
 
-/**
- * ノートに記録する名前。
+import { safeSliceStart } from "./text";
+
+/** ノートに記録する名前。
  * setting はこの PC で決めた名前（null は決めていない → git の名前、空文字は「記録しない」）
  */
 export function resolveAuthor(setting: string | null, gitName: string | null): string | undefined {
-  const name = (setting ?? gitName ?? "").trim().slice(0, AUTHOR_MAX);
+  const name = safeSliceStart((setting ?? gitName ?? "").trim(), AUTHOR_MAX);
   return name || undefined;
 }
 

@@ -14,7 +14,7 @@ interface Options {
 }
 
 /** 資料一覧の再読み込みが必要な変更か（資料・ノートファイル・拡張子の無いもの＝フォルダ） */
-const TREE_CHANGE = /\.(md|markdown|docx|pptx|xlsx|xlsm|xls|notes\.json)$/i;
+const TREE_CHANGE = /\.(md|markdown|docx|pptx|xlsx|xlsm|xls|pdf|notes\.json)$/i;
 
 /**
  * 開いている資料フォルダと資料、そのノート。
@@ -49,6 +49,11 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const configRef = useRef<FolderConfig>(DEFAULT_CONFIG);
   const onBeforeOpenRef = useRef(onBeforeOpen);
   onBeforeOpenRef.current = onBeforeOpen;
+  const openSeq = useRef(0);
+  const folderSeq = useRef(0);
+  const configSeq = useRef(0);
+  const reloadSeq = useRef(0);
+  const docReloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notes = useNotesStore({
     rootRef,
@@ -61,18 +66,22 @@ export function useWorkspace({ onBeforeOpen }: Options) {
 
   /** フォルダ直下の .document-memo-kakikomi.json を読む。壊れていても既定値で続行する */
   const loadConfig = useCallback(async (r: string) => {
+    const seq = ++configSeq.current;
     let next = DEFAULT_CONFIG;
+    let err: string | null = null;
     try {
       const json = await api.readConfig(r);
       const parsed = json === null ? null : parseConfig(json);
       if (parsed) next = parsed.config;
       // 壊れた項目だけ既定値にしている
-      setConfigError(
-        parsed?.errors.length ? `設定ファイル ${CONFIG_FILE}: ${parsed.errors.join(" / ")}（その項目は既定の設定にしています）` : null,
-      );
+      if (parsed?.errors.length) {
+        err = `設定ファイル ${CONFIG_FILE}: ${parsed.errors.join(" / ")}（その項目は既定の設定にしています）`;
+      }
     } catch (e) {
-      setConfigError(`設定ファイル ${CONFIG_FILE}: ${errMsg(e)}（既定の設定で表示しています）`);
+      err = `設定ファイル ${CONFIG_FILE}: ${errMsg(e)}（既定の設定で表示しています）`;
     }
+    if (seq !== configSeq.current || rootRef.current !== r) return;
+    setConfigError(err);
     configRef.current = next;
     setTemplates(next.templates);
   }, []);
@@ -83,24 +92,49 @@ export function useWorkspace({ onBeforeOpen }: Options) {
     async (path: string) => {
       const r = rootRef.current;
       if (!r) return;
+      const seq = ++openSeq.current;
+      ++reloadSeq.current;
+      if (docReloadTimer.current) {
+        clearTimeout(docReloadTimer.current);
+        docReloadTimer.current = null;
+      }
       await flushSave();
+      if (seq !== openSeq.current || rootRef.current !== r) return;
       onBeforeOpenRef.current();
       try {
         const content = await loadDocument(r, path, docOptions());
+        if (seq !== openSeq.current || rootRef.current !== r) {
+          disposeDoc(content);
+          return;
+        }
+        // 読み込み中に前の資料へ編集が入った場合に備えて切り替え直前にも書き出す
+        await flushSave();
+        if (seq !== openSeq.current || rootRef.current !== r) {
+          disposeDoc(content);
+          return;
+        }
         // 前の資料の表示テキストで新しい資料のアンカーを解決しないよう、描画し終えるまで空にする
         // （Viewer は資料ごとに作り直すので、描画し終えると必ず onTextReady が呼ばれる）
-        if (pathRef.current !== path) setDocText(null);
+        if (pathRef.current !== path) {
+          setDocText(null);
+          setSlides([]);
+          setPages([]);
+          setHeadings([]);
+        }
+        // 新しい資料のノートを読み終わるまで、前の資料のノートが紐付かないようにする
+        resetNotes(false);
         pathRef.current = path;
         setCurrentPath(path);
         setDoc(content);
         await loadNotes(r, path);
+        if (seq !== openSeq.current || rootRef.current !== r) return;
         setError(null);
         lsSet(LS_KEYS.lastDoc(r), path);
       } catch (e) {
-        setError(errMsg(e));
+        if (seq === openSeq.current && rootRef.current === r) setError(errMsg(e));
       }
     },
-    [flushSave, loadNotes],
+    [flushSave, loadNotes, resetNotes],
   );
 
   const refreshDocs = useCallback(async () => {
@@ -118,13 +152,24 @@ export function useWorkspace({ onBeforeOpen }: Options) {
 
   const openFolder = useCallback(
     async (r: string) => {
+      const fSeq = ++folderSeq.current;
+      ++openSeq.current;
+      ++reloadSeq.current;
+      if (docReloadTimer.current) {
+        clearTimeout(docReloadTimer.current);
+        docReloadTimer.current = null;
+      }
       await flushSave();
+      if (fSeq !== folderSeq.current) return;
       try {
         // バックエンドにフォルダを登録してから読む（登録したフォルダ以外は読み書きできない）
         await api.openFolder(r);
+        if (fSeq !== folderSeq.current) return;
         const list = await api.listDocuments(r);
+        if (fSeq !== folderSeq.current) return;
         rootRef.current = r;
         pathRef.current = null;
+        onBeforeOpenRef.current();
         setRoot(r);
         setDocs(list.docs);
         setOrphans(list.orphans);
@@ -132,15 +177,19 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         setCurrentPath(null);
         setDoc(null);
         setDocText(null);
-        resetNotes();
+        setSlides([]);
+        setPages([]);
+        setHeadings([]);
+        resetNotes(true);
         setError(null);
         lsSet(LS_KEYS.lastRoot, r);
         await loadConfig(r);
+        if (fSeq !== folderSeq.current) return;
         const last = lsGet(LS_KEYS.lastDoc(r));
         const initial = list.docs.find((d) => d.path === last) ?? list.docs[0];
         if (initial) await openDoc(initial.path);
       } catch (e) {
-        setError(errMsg(e));
+        if (fSeq === folderSeq.current) setError(errMsg(e));
       }
     },
     [flushSave, openDoc, loadConfig, resetNotes],
@@ -186,7 +235,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         );
       }
       await refreshDocs();
-      if (wrote && pathRef.current === to) await loadNotes(r, to).catch((e) => setError(errMsg(e)));
+      if (wrote && rootRef.current === r && pathRef.current === to) await loadNotes(r, to);
     },
     [flushSave, refreshDocs, loadNotes],
   );
@@ -238,36 +287,51 @@ export function useWorkspace({ onBeforeOpen }: Options) {
 
     const configChanged = paths.includes(CONFIG_FILE);
     if (paths.includes(cur) || configChanged) {
-      (configChanged ? loadConfig(r) : Promise.resolve())
-        .then(() => loadDocument(r, cur, docOptions()))
-        .then((c) => {
-          if (pathRef.current !== cur) {
-            disposeDoc(c);
-            return;
-          }
-          // 表示内容が同じなら再描画しない（Word は見出し設定の変更でハッシュは同じでも HTML が変わる）
-          // PDF は文字が同じでも図が変わることがあるので、バイト列から作ったキャッシュのキーも比べる
-          // PowerPoint の HTML は画像の blob URL が読み込むたびに変わるので、画像の名前に置き換えたもので比べる
-          const view = (d: LoadedDoc) =>
-            d.kind === "markdown"
-              ? d.content
-              : d.kind === "xlsx"
-                ? d.sha256
-                : d.kind === "pdf"
-                  ? `${d.cacheKey}\n${d.html}`
-                  : d.kind === "pptx"
-                    ? d.viewKey
-                    : d.html;
-          setDoc((prev) => {
-            if (prev && prev.sha256 === c.sha256 && view(prev) === view(c)) {
+      if (docReloadTimer.current) clearTimeout(docReloadTimer.current);
+      const rSeq = ++reloadSeq.current;
+      docReloadTimer.current = setTimeout(() => {
+        docReloadTimer.current = null;
+        if (rSeq !== reloadSeq.current || rootRef.current !== r || pathRef.current !== cur) return;
+        (configChanged ? loadConfig(r) : Promise.resolve())
+          .then(() => {
+            if (rSeq !== reloadSeq.current || rootRef.current !== r || pathRef.current !== cur) return null;
+            return loadDocument(r, cur, docOptions());
+          })
+          .then((c) => {
+            if (!c) return;
+            if (rSeq !== reloadSeq.current || rootRef.current !== r || pathRef.current !== cur) {
               disposeDoc(c);
-              return prev;
+              return;
             }
-            return c;
+            // 表示内容が同じなら再描画しない（Word は見出し設定の変更でハッシュは同じでも HTML が変わる）
+            // PDF は文字が同じでも図が変わることがあるので、バイト列から作ったキャッシュのキーも比べる
+            // PowerPoint の HTML は画像の blob URL が読み込むたびに変わるので、画像の名前に置き換えたもので比べる
+            const view = (d: LoadedDoc) =>
+              d.kind === "markdown"
+                ? d.content
+                : d.kind === "xlsx"
+                  ? d.sha256
+                  : d.kind === "pdf"
+                    ? `${d.cacheKey}\n${d.html}`
+                    : d.kind === "pptx"
+                      ? d.viewKey
+                      : d.html;
+            setDoc((prev) => {
+              if (prev && prev.sha256 === c.sha256 && view(prev) === view(c)) {
+                disposeDoc(c);
+                return prev;
+              }
+              return c;
+            });
+            setError(null);
+          })
+          .catch((e) => {
+            if (rSeq !== reloadSeq.current || rootRef.current !== r || pathRef.current !== cur) return;
+            setError(
+              `資料「${cur}」を読み込めません: ${errMsg(e)}（移動・削除された可能性があります。リネーム・移動した場合は、一覧の「孤立したノート」から新しい資料へノートを付け替えられます）`,
+            );
           });
-          setError(null);
-        })
-        .catch((e) => setError(`資料「${cur}」を読み込めません: ${errMsg(e)}（移動・削除された可能性があります。リネーム・移動した場合は、一覧の「孤立したノート」から新しい資料へノートを付け替えられます）`));
+      }, 200);
     }
     if (paths.includes(cur + NOTES_SUFFIX)) onNotesChanged(r, cur);
   };
@@ -275,15 +339,19 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   useEffect(() => {
     const un = api.onFsChanged((paths) => handleFsChange.current(paths));
     return () => {
+      if (treeTimer.current) clearTimeout(treeTimer.current);
+      if (docReloadTimer.current) clearTimeout(docReloadTimer.current);
       void un.then((f) => f());
     };
   }, []);
 
   return {
     root,
+    rootRef,
     docs,
     orphans,
     currentPath,
+    pathRef,
     doc,
     docText,
     slides,

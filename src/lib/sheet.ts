@@ -1,4 +1,5 @@
 import type { AnchorStatus } from "./anchor";
+import { safeTruncate } from "./text";
 
 /** セル範囲（0 始まり、両端を含む） */
 export interface CellRange {
@@ -146,7 +147,7 @@ export function rangeQuote(sheet: Sheet, g: CellRange): string {
     if (row.length) lines.push(row.join(" | "));
   }
   const q = lines.join("\n");
-  return q.length > QUOTE_MAX ? q.slice(0, QUOTE_MAX) + "…" : q;
+  return safeTruncate(q, QUOTE_MAX);
 }
 
 interface Labels {
@@ -240,10 +241,6 @@ function sameRatio(sheet: Sheet, values: string[][], r: number, c: number): numb
   return total ? same / total : 0;
 }
 
-function nearest(list: number[], target: number): number {
-  return list.reduce((best, v) => (Math.abs(v - target) < Math.abs(best - target) ? v : best), list[0]);
-}
-
 /** 現在のブックでセル範囲アンカーの位置を特定する */
 export function resolveCellAnchor(book: SheetBook, anchor: CellAnchor): ResolvedCell {
   const orphan: ResolvedCell = { status: "orphaned", sheet: anchor.sheet, range: { r1: 0, c1: 0, r2: 0, c2: 0 } };
@@ -264,8 +261,15 @@ export function resolveCellAnchor(book: SheetBook, anchor: CellAnchor): Resolved
     (anchor.colHeader !== undefined && colHeaderAt(sheet, r, c) === anchor.colHeader ? 1 : 0);
   const headerMax = (anchor.rowHeader !== undefined ? 1 : 0) + (anchor.colHeader !== undefined ? 1 : 0);
 
-  // 1. 記録位置に同じ値があり、見出しも一致する
-  if (home && matchesAt(home, values, orig.r1, orig.c1) && headerScore(home, orig.r1, orig.c1) === headerMax) {
+  // 1. 記録位置に同じ値があり、見出しも一致する（シートの範囲外の空セルには一致させない）
+  if (
+    home &&
+    values.length > 0 &&
+    orig.r1 < home.rows.length &&
+    orig.c1 < (home.rows[orig.r1]?.length ?? 0) &&
+    matchesAt(home, values, orig.r1, orig.c1) &&
+    headerScore(home, orig.r1, orig.c1) === headerMax
+  ) {
     return at(home, orig.r1, orig.c1, "ok");
   }
 
@@ -306,28 +310,32 @@ export function resolveCellAnchor(book: SheetBook, anchor: CellAnchor): Resolved
   // 3. 値は変わったが、行・列の見出しが残っていればその交点を指す
   if (headerMax > 0) {
     const lb = labels(home);
-    let rows: number[] = [orig.r1];
-    let cols: number[] = [orig.c1];
-    let ok = true;
-    if (anchor.rowHeader !== undefined) {
-      rows = lb.rowFirst.flatMap((f, r) => (f && f.text === anchor.rowHeader ? [r] : []));
-      ok &&= rows.length > 0;
-    }
-    if (anchor.colHeader !== undefined) {
-      cols = lb.colFirst.flatMap((f, c) => (f && f.text === anchor.colHeader ? [c] : []));
-      ok &&= cols.length > 0;
-    }
-    if (ok) {
-      const r = nearest(rows, orig.r1);
-      const c = nearest(cols, orig.c1);
-      if (headerScore(home, r, c) === headerMax) {
-        return at(home, r, c, "fuzzy");
+    const nCols = home.rows[0]?.length ?? 0;
+    const rows =
+      anchor.rowHeader !== undefined
+        ? lb.rowFirst.flatMap((f, r) => (f && f.text === anchor.rowHeader ? [r] : []))
+        : orig.r1 < home.rows.length
+          ? [orig.r1]
+          : [];
+    const cols =
+      anchor.colHeader !== undefined
+        ? lb.colFirst.flatMap((f, c) => (f && f.text === anchor.colHeader ? [c] : []))
+        : orig.c1 < nCols
+          ? [orig.c1]
+          : [];
+    let best: { r: number; c: number; dist: number } | null = null;
+    for (const r of rows) {
+      for (const c of cols) {
+        if (headerScore(home, r, c) !== headerMax) continue;
+        const dist = Math.abs(r - orig.r1) + Math.abs(c - orig.c1);
+        if (!best || dist < best.dist) best = { r, c, dist };
       }
     }
+    if (best) return at(home, best.r, best.c, "fuzzy");
   }
 
   // 4. 見出しがなくても、記録位置の値が半分以上同じなら一部が書き換わったものとみなす
-  if (orig.r1 < home.rows.length && sameRatio(home, values, orig.r1, orig.c1) >= 0.5) {
+  if (orig.r1 < home.rows.length && orig.c1 < (home.rows[orig.r1]?.length ?? 0) && sameRatio(home, values, orig.r1, orig.c1) >= 0.5) {
     return at(home, orig.r1, orig.c1, "fuzzy");
   }
 

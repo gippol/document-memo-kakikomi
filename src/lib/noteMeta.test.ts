@@ -248,3 +248,19 @@ describe("暗記", () => {
     expect(hasTask("memorize")).toBe(false);
   });
 });
+
+describe("parseDue / applyShorthand のエッジケース", () => {
+  it("月末基準でも半年前の計算が翌月にずれず、閏年の 2/29 も翌年として解決できる", () => {
+    const aug31 = new Date(2026, 7, 31);
+    expect(parseDue("3/1", aug31)).toBe("2026-03-01");
+    expect(parseDue("2/28", aug31)).toBe("2026-02-28");
+    expect(parseDue("2/27", aug31)).toBe("2027-02-27");
+    const sep1 = new Date(2027, 8, 1);
+    expect(parseDue("2/29", sep1)).toBe("2028-02-29");
+  });
+
+  it("メモへ切り替えた後に元の担当者と同じ @担当 を書いても宿題へ昇格する", () => {
+    const backToMemo = withKind({ kind: "action", comment: "@田中 確認する", assignee: "田中" }, "memo");
+    expect(applyShorthand(backToMemo, TODAY)).toMatchObject({ kind: "action", assignee: "田中", comment: "確認する" });
+  });
+});

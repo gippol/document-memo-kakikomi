@@ -61,6 +61,8 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   const known = useRef(new Map<string, Review>());
   /** 書き込みを 1 つずつ順に行う（同じノートファイルへの書き込みが重なると、後のほうが外部の変更とみなされて失敗する） */
   const writes = useRef<Promise<unknown>>(Promise.resolve());
+  /** 範囲切り替え世代（切替前に始まった書き込みのロールバックが新しい範囲の state を壊さないようにする） */
+  const scopeGen = useRef(0);
 
   const inScope = useMemo(
     () => (cards?.items ?? []).filter((i) => scope === "folder" || i.docPath === currentPath),
@@ -70,6 +72,7 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
 
   // 範囲を変えたら今日の列を作り直す
   useEffect(() => {
+    scopeGen.current += 1;
     setQueue(null);
     known.current.clear();
     setRevealed(false);
@@ -106,9 +109,15 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
     setScore((s) => (remembered ? { ...s, ok: s.ok + 1 } : { ...s, again: s.again + 1 }));
     setStatus(null);
     rootRef.current?.focus();
+    const gen = scopeGen.current;
     writes.current = writes.current.then(async () => {
-      const err = await onGrade(item, review);
-      if (!err) return;
+      let err: string | null;
+      try {
+        err = await onGrade(item, review);
+      } catch (e) {
+        err = e instanceof Error ? e.message : String(e);
+      }
+      if (!err || scopeGen.current !== gen) return;
       // 記録できなかったカードは前の記録に戻し、今日の列の最後に戻してもう一度出す
       if (prev) known.current.set(k, prev);
       else known.current.delete(k);
@@ -119,13 +128,14 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
   };
 
   const reveal = () => {
+    if (!current) return;
     setRevealed(true);
     rootRef.current?.focus();
   };
 
   // 最新の操作をキーから呼ぶ
-  const keys = useRef({ reveal, grade, onClose, revealed });
-  keys.current = { reveal, grade, onClose, revealed };
+  const keys = useRef({ reveal, grade, onClose, revealed, hasCard: Boolean(current) });
+  keys.current = { reveal, grade, onClose, revealed, hasCard: Boolean(current) };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
@@ -134,7 +144,9 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
       if (e.key === "Escape") {
         e.preventDefault();
         k.onClose();
-      } else if ((e.key === " " || e.key === "Enter") && !k.revealed) {
+      } else if ((e.key === " " || e.key === "Enter") && !k.revealed && k.hasCard) {
+        // ボタン等にフォーカスがあるときはそのボタンの操作を優先する
+        if (e.target instanceof HTMLElement && e.target.closest("button, a, input, select, textarea")) return;
         e.preventDefault();
         k.reveal();
       } else if (e.key === "1" && k.revealed) {

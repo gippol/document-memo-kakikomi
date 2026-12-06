@@ -1,6 +1,7 @@
 import type { NoteView } from "../components/NotesPanel";
 import { daysLate, DONE_LABEL, doneAtLabel, dueLabel, formatDate, hasTask, KINDS, levelText, NOTE_KINDS, type NoteKind, type Priority } from "./noteMeta";
 import { kindOf, locationLabel, sortNoteViews } from "./noteViews";
+import { safeTruncate } from "./text";
 
 export interface MinutesOptions {
   /** 資料のパス（フォルダからの相対パス） */
@@ -21,7 +22,7 @@ const LOST = "（資料に見つからないノート）";
 /** 引用を 1 行・最大 QUOTE_MAX 文字にする */
 export function oneLine(text: string, max = QUOTE_MAX): string {
   const s = text.replace(/\s+/g, " ").trim();
-  return s.length > max ? s.slice(0, max) + "…" : s;
+  return safeTruncate(s, max);
 }
 
 /** 複数行のコメントを箇条書きの続きとして字下げする */
