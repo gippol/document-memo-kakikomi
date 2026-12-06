@@ -161,8 +161,8 @@ export default function App() {
     if (!ok || !newId) return;
     setDraft(null);
     setActiveId(newId);
-    // 追加したノートが絞り込みで隠れないようにする（回は今日の回に切り替える）
-    list.unhide({ ...fieldsPatch(fields), createdAt: now }, sessionOf({ createdAt: now }));
+    // 追加したノートが絞り込み・検索で隠れないようにする（回は今日の回に切り替える）
+    list.unhide({ id: newId, ...fieldsPatch(fields), author, createdAt: now, anchor }, sessionOf({ createdAt: now }));
   };
 
   const updateFields = (id: string, fields: NoteFields) =>
@@ -443,6 +443,8 @@ export default function App() {
                 sessions={list.sessions}
                 session={list.session}
                 onSession={list.setSession}
+                query={list.query}
+                onQuery={list.setQuery}
                 onExportMinutes={() => setExportMode("minutes")}
                 onExportStudyNote={() => setExportMode("study")}
                 onAddFromSelection={startDraft}
@@ -465,6 +467,7 @@ export default function App() {
                 onPickSupersede={(id) => canEdit && setSupersedeFor(id)}
                 onClearSupersede={(id) => setSupersedes(id, null)}
                 isHidden={sheet.isHidden}
+                isSheetCovered={sheet.isCovered}
                 onToggleSheet={sheet.toggle}
               />
             )}

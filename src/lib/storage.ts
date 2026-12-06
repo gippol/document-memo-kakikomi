@@ -6,7 +6,7 @@ export const LS_KEYS = {
   lastRoot: `${PREFIX}lastRoot`,
   lastDoc: (root: string) => `${PREFIX}lastDoc:${root}`,
   layout: `${PREFIX}layout`,
-  /** Word・Markdown の見出しの目次を開いているか（"0" で閉じている） */
+  /** 左の一覧（見出しの目次・ページ一覧・スライド一覧）を開いているか（"0" で閉じている） */
   tocOpen: `${PREFIX}tocOpen`,
   /** PowerPoint の表示（"cards" で文字のカード。既定は図） */
   pptxView: `${PREFIX}pptxView`,

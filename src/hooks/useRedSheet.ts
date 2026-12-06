@@ -17,6 +17,7 @@ export function useRedSheet(currentPath: string | null) {
     setRevealed(new Set());
   }
 
+  const isCovered = useCallback((n: SheetNote) => coveredBySheet(n, mode), [mode]);
   const isHidden = useCallback((n: SheetNote) => hiddenBySheet(n, mode, revealed), [mode, revealed]);
 
   return {
@@ -25,6 +26,7 @@ export function useRedSheet(currentPath: string | null) {
       setModeState(m);
       setRevealed(new Set());
     },
+    isCovered,
     isHidden,
     /** 赤シートの対象なら、見せる・隠すを切り替える */
     toggle: (n: SheetNote) => {

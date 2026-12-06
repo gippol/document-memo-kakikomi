@@ -12,6 +12,13 @@
   /* ノートを示すアクセント色（資料のハイライトとノート一覧で共通） */
   --color-accent: #e8a33d;
   --color-warn: #e5604b;
+  /* ノートの種類ごとの色（紙側のハイライト色と対応: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰・暗記 朱） */
+  --color-kind-memo: #ecd28e;
+  --color-kind-decision: #9fd49f;
+  --color-kind-action: #f29ec0;
+  --color-kind-question: #c3b0f5;
+  --color-kind-risk: #b5b0a8;
+  --color-kind-memorize: #f09a84;
   /* 赤シートで隠す塗り */
   --color-sheet: #c62f25;
   /* 資料側（紙） */

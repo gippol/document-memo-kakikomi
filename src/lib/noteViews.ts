@@ -139,6 +139,39 @@ export function filterNoteViews(views: NoteView[], filter: NoteFilter): NoteView
   return filter === "all" ? views : views.filter((v) => matchesFilter(v.note, filter));
 }
 
+/** 検索用に文字をそろえる（全角英数・半角カナの違い、大文字小文字を無視する） */
+function fold(s: string): string {
+  return s.normalize("NFKC").toLowerCase();
+}
+
+export type SearchableNote = Partial<Pick<Note, "id" | "comment" | "assignee" | "author" | "anchor">>;
+
+/**
+ * ノート一覧の検索語に当てはまるか（空白区切りですべての語を含むもの。空なら全部）。
+ * コメント・引用・担当者（@付きでも可）・書いた人・ID・見出し・セル位置を対象にする
+ */
+export function matchesNoteQuery(note: SearchableNote, query: string, extra?: { heading?: string; cell?: string }): boolean {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const hay = fold(
+    [
+      note.comment ?? "",
+      note.anchor?.quote ?? "",
+      note.assignee ? `@${note.assignee}` : "",
+      note.author ?? "",
+      note.id ?? "",
+      extra?.heading ?? "",
+      extra?.cell ?? "",
+    ].join("\n"),
+  );
+  return words.every((w) => hay.includes(w));
+}
+
+export function searchNoteViews(views: NoteView[], query: string): NoteView[] {
+  if (!query.trim()) return views;
+  return views.filter((v) => matchesNoteQuery(v.note, query, v));
+}
+
 /** 絞り込みボタンに出す件数 */
 export function countByFilter(views: NoteView[]): Record<NoteFilter, number> {
   const c: Record<NoteFilter, number> = { all: views.length, open: 0, memo: 0, decision: 0, action: 0, question: 0, risk: 0, memorize: 0 };

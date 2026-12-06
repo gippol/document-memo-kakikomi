@@ -81,17 +81,32 @@ describe("useNoteList", () => {
     expect(get().session).toBe("2026-11-29");
   });
 
-  it("reset で選択を外し、すべての回に戻す（絞り込みと並べ方は残す）", () => {
+  it("reset で選択・回・検索を戻す（絞り込みと並べ方は残す）", () => {
     const get = mount(() => useNoteList(views));
     act(() => {
       get().setActiveId("memo-old");
       get().setSession("2026-11-27");
       get().setFilter("action");
+      get().setQuery("action");
     });
     act(() => get().reset());
     expect(get().activeId).toBeNull();
     expect(get().session).toBeNull();
+    expect(get().query).toBe("");
     expect(get().filter).toBe("action");
+  });
+
+  it("検索で隠れているノートを focus すると検索語を外し、見えているノートなら残す", () => {
+    const get = mount(() => useNoteList(views));
+    act(() => get().setQuery("action"));
+    expect(get().sortedViews.map((v) => v.note.id)).toEqual(["action-new"]);
+
+    act(() => get().focus(views[1].note));
+    expect(get().query).toBe("action");
+
+    act(() => get().focus(views[0].note));
+    expect(get().query).toBe("");
+    expect(get().activeId).toBe("memo-old");
   });
 });
 
@@ -185,12 +200,14 @@ describe("useRedSheet", () => {
     const get = mount(() => useRedSheet("a.md"));
     expect(get().isHidden(k)).toBe(false);
     act(() => get().setMode("memorize"));
+    expect([get().isCovered(k), get().isCovered(m)]).toEqual([true, false]);
     expect([get().isHidden(k), get().isHidden(m)]).toEqual([true, false]);
     // 対象でないノートは切り替えない
     act(() => get().toggle(m));
     expect(get().revealedCount).toBe(0);
     act(() => get().toggle(k));
     expect(get().isHidden(k)).toBe(false);
+    expect(get().isCovered(k)).toBe(true);
     act(() => get().setMode("all"));
     expect([get().isHidden(k), get().isHidden(m)]).toEqual([true, true]);
   });

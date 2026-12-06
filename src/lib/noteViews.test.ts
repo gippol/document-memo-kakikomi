@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createAnchor } from "./anchor";
 import type { LoadedDoc } from "./document";
 import type { Note, NotesFile } from "./notesFile";
-import { buildNoteViews, cellHighlights, countByFilter, filterNoteViews, sortNoteViews, summarizeStale, textHighlights } from "./noteViews";
+import { buildNoteViews, cellHighlights, countByFilter, filterNoteViews, matchesNoteQuery, searchNoteViews, sortNoteViews, summarizeStale, textHighlights } from "./noteViews";
 
 const OLD = "前置き。ここが重要な仕様です。後書き。";
 const NEW = "追記した段落。前置き。ここが重要な仕様です。後書き。";
@@ -148,6 +148,34 @@ describe("種類での絞り込み", () => {
 
   it("件数", () => {
     expect(countByFilter(views)).toEqual({ all: 5, open: 2, memo: 1, decision: 1, action: 2, question: 1, risk: 0, memorize: 0 });
+  });
+});
+
+describe("ノート一覧の検索", () => {
+  const notes: Note[] = [
+    { ...note("n1", OLD, "前置き", "v1"), comment: "API 仕様を確認", assignee: "田中", author: "山田" },
+    { ...note("n2", OLD, "重要な仕様", "v1"), comment: "デザイン案を共有", assignee: "佐藤" },
+    { ...note("n3", OLD, "後書き", "v1"), comment: "メモのみ" },
+  ];
+  const views = buildNoteViews(file(notes), md(OLD, "v1"), OLD, [], [], [], locate).map((v, i) =>
+    i === 2 ? { ...v, heading: "まとめの節" } : v,
+  );
+  const ids = (q: string) => searchNoteViews(views, q).map((v) => v.note.id);
+
+  it("空なら全件、空白区切りの AND 検索（全角半角・大小文字を無視）", () => {
+    expect(ids("")).toEqual(["n1", "n2", "n3"]);
+    expect(ids("   ")).toEqual(["n1", "n2", "n3"]);
+    expect(ids("ａｐｉ 確認")).toEqual(["n1"]);
+  });
+
+  it("引用・担当者（@付きも可）・書いた人・見出しを対象にする", () => {
+    expect(ids("重要な仕様")).toEqual(["n2"]);
+    expect(ids("@田中")).toEqual(["n1"]);
+    expect(ids("佐藤")).toEqual(["n2"]);
+    expect(ids("山田")).toEqual(["n1"]);
+    expect(ids("まとめの節")).toEqual(["n3"]);
+    expect(matchesNoteQuery(notes[0], "@田中 api")).toBe(true);
+    expect(matchesNoteQuery(notes[0], "@佐藤 api")).toBe(false);
   });
 });
 
