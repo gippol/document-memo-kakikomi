@@ -23,7 +23,7 @@ import {
 } from "docx";
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
-import { createAnchor, resolveAnchor } from "./anchor";
+import { createAnchor, resolveAnchor, type TextAnchor } from "./anchor";
 import { containerText, locateInHtml, rangeFromOffsets } from "./dom";
 import { docxToHtml, sha256Hex } from "./docx";
 
@@ -167,19 +167,30 @@ describe("独自の見出しスタイル", () => {
 });
 
 describe("OOXML 紙面レイアウト・書式・要素の再現", () => {
-  it("サンプル資料 samples/定例会議資料.docx の既存ノートと本文ハッシュ・アンカーが完全一致する", async () => {
+  it("サンプル資料 samples/定例会議資料.docx の旧レンダラ互換ハッシュ・アンカーと完全一致する", async () => {
     const samplePath = path.resolve(import.meta.dirname, "../../samples/定例会議資料.docx");
-    const notesPath = path.resolve(import.meta.dirname, "../../samples/定例会議資料.docx.notes.json");
     const buf = readFileSync(samplePath);
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-    const notes = JSON.parse(readFileSync(notesPath, "utf8"));
+    // mammoth 時代に samples/定例会議資料.docx に対して生成されたアンカーのスナップショット
+    // （samples/**/*.notes.json は .gitignore 対象のためテスト内に期待値を持つ）
+    const expectedAnchor: TextAnchor = {
+      type: "text",
+      quote: "定例会議資料",
+      prefix: "第3回 ",
+      suffix: "日時: 2026年11月20日 10:00〜11:00 / 場所",
+      start: 4,
+      end: 10,
+      paragraph: 1,
+      heading: "第3回 定例会議資料",
+      sourceSha256: "d250079d2f7d5d6d036357ab696b40fdbc40331ff79adc0aca04a3eef1560434",
+    };
 
     const res = await docxToHtml(ab);
     const hash = await sha256Hex(res.text);
-    expect(hash).toBe(notes.notes[0].anchor.sourceSha256);
+    expect(hash).toBe(expectedAnchor.sourceSha256);
 
     const root = render(res.html);
-    const resolved = resolveAnchor(containerText(root), notes.notes[0].anchor);
+    const resolved = resolveAnchor(containerText(root), expectedAnchor);
     expect(resolved.status).toBe("ok");
     expect(containerText(root).slice(resolved.start, resolved.end)).toBe("定例会議資料");
     // 紙面セクションとリストマーカー属性が付与されている
