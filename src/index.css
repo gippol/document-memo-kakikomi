@@ -161,32 +161,32 @@ body {
   --sheet-count: var(--color-accent);
   scrollbar-color: var(--color-rule) var(--color-paper);
 }
-/* 暗い紙面上のマーカーは文字が読めるよう背景を抑える（白紙ベースの PDF と PowerPoint 図スライド本体は対象外、発表者ノートは対象） */
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-memo),
+/* 暗い紙面上のマーカーは文字が読めるよう背景を抑える（白紙ベースの PDF・PowerPoint 図・Word 紙面は対象外、発表者ノートは対象） */
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-memo),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-memo) {
   background-color: rgb(236 210 142 / 0.28);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-decision),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-decision),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-decision) {
   background-color: rgb(159 212 159 / 0.28);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-action),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-action),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-action) {
   background-color: rgb(242 158 192 / 0.28);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-question),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-question),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-question) {
   background-color: rgb(195 176 245 / 0.28);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-risk),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-risk),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-risk) {
   background-color: rgb(181 176 168 / 0.28);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-memorize),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-memorize),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-memorize) {
   background-color: rgb(240 154 132 / 0.3);
 }
-.paper-dark .doc:not(.doc-pdf):not(.pptx-layout) ::highlight(note-pending),
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-pending),
 .paper-dark .pptx-layout .slide-notes ::highlight(note-pending) {
   background-color: rgb(100 165 235 / 0.36);
 }
@@ -321,6 +321,446 @@ body {
 }
 .doc img {
   max-width: 100%;
+}
+
+/* ---------- Word (.docx) ---------- */
+/* 同じ HTML を 2 通りに表示する（src/lib/docx.ts）。.docx-layout は紙面（書式・余白・表罫線どおり）、.docx-simple は簡易（構造のみ） */
+.docx-desk {
+  --docx-desk: #e6e5e0;
+  background: var(--docx-desk);
+}
+.docx-desk.paper-dark {
+  --docx-desk: #191a1c;
+}
+
+/* 共通の非テキスト目印（未対応画像・グラフ・オブジェクト） */
+.doc-docx .w-mark::before {
+  content: "[" attr(data-label) "]";
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px dashed var(--color-rule);
+  color: var(--color-ink-dim);
+  font-size: 12px;
+}
+.doc-docx .w-fn-back {
+  margin-left: 0.4em;
+  text-decoration: none;
+  font-size: 0.85em;
+}
+.doc-docx .docx-notes {
+  margin-top: 2em;
+  padding-top: 0.8em;
+  border-top: 1px solid var(--color-rule);
+  font-size: 0.9em;
+}
+.doc-docx .docx-notes ol {
+  margin: 0;
+  padding-left: 1.5em;
+}
+.doc-docx .docx-notes li > p {
+  display: inline;
+}
+
+/* --- Word 簡易表示（書式を省いて読みやすく） --- */
+.docx-simple .docx-page,
+.docx-simple .docx-sheet,
+.docx-simple .docx-cols {
+  display: contents;
+}
+.docx-simple :is(.w-blank, .docx-pb, .w-geo) {
+  display: none;
+}
+.docx-simple .w-shape {
+  margin: 0.8em 0;
+  padding: 0.5em 0.9em;
+  border-left: 3px solid var(--color-rule);
+  background: var(--paper-surface);
+}
+.docx-simple .w-tbl {
+  overflow-x: auto;
+  margin: 0.9em 0;
+}
+.docx-simple .w-img {
+  display: inline-block;
+  max-width: 100%;
+}
+
+/* --- Word 紙面表示（書式・用紙幅・余白・表罫線どおり） --- */
+.doc-docx.docx-layout {
+  max-width: none;
+  padding: 20px 24px 64px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.docx-layout .docx-page {
+  /* container-type を持つ外枠は padding: 0 にし、内側の .docx-sheet で 100cqw = 用紙幅全体になるようにする */
+  container-type: inline-size;
+  width: calc(var(--pw, 595.3) * 1.3333px * var(--doc-zoom, 1));
+  max-width: calc(100% * var(--doc-zoom, 1));
+  margin: 0 auto 20px;
+  padding: 0;
+}
+.docx-layout[data-zoomed="1"] .docx-page {
+  max-width: none;
+}
+.docx-layout .docx-sheet {
+  --pt: calc(100cqw / var(--pw, 595.3));
+  --w-auto-bdr: #000;
+  position: relative;
+  box-sizing: border-box;
+  min-height: calc(var(--ph, 841.9) * var(--pt));
+  padding: calc(var(--pmt, 72) * var(--pt)) calc(var(--pmr, 72) * var(--pt)) calc(var(--pmb, 72) * var(--pt)) calc(var(--pml, 72) * var(--pt));
+  background: #fff;
+  color: #000;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  font-family: "Yu Gothic", "Meiryo", "Segoe UI", sans-serif;
+  font-size: calc(10.5 * var(--pt));
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+.paper-dark .docx-layout .docx-sheet {
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* ヘッダー・フッター（CSS 擬似要素で表示し、DOM のテキストには混ぜない） */
+.docx-layout .docx-sheet[data-hdr]::before,
+.docx-layout .docx-sheet[data-ftr]::after {
+  position: absolute;
+  left: calc(var(--pml, 72) * var(--pt));
+  right: calc(var(--pmr, 72) * var(--pt));
+  font-size: calc(9 * var(--pt));
+  color: #666;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.docx-layout .docx-sheet[data-hdr]::before {
+  content: attr(data-hdr);
+  top: calc(min(28, var(--pmt, 72) * 0.4) * var(--pt));
+}
+.docx-layout .docx-sheet[data-ftr]::after {
+  content: attr(data-ftr);
+  bottom: calc(min(28, var(--pmb, 72) * 0.4) * var(--pt));
+}
+
+/* 段組み */
+.docx-layout .docx-cols {
+  column-count: var(--cols, 1);
+  column-gap: calc(var(--col-gap, 36) * var(--pt));
+}
+
+/* 明示的な改ページ（紙の切れ目として余白ごと左右いっぱいに割る） */
+.docx-layout .docx-pb {
+  height: 18px;
+  margin: calc(min(36, var(--pmb, 72) * 0.5) * var(--pt)) calc(var(--pmr, 72) * -1 * var(--pt)) calc(min(36, var(--pmt, 72) * 0.5) * var(--pt)) calc(var(--pml, 72) * -1 * var(--pt));
+  background: var(--docx-desk, #e6e5e0);
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  clear: both;
+}
+
+/* 段落・見出し */
+.docx-layout .docx-page :is(p, h1, h2, h3, h4, h5, h6, li) {
+  font-family: var(--ff, inherit);
+  font-size: calc(var(--fs, 10.5) * var(--pt));
+  color: var(--c, inherit);
+  font-weight: var(--fw, inherit);
+  font-style: var(--fi, inherit);
+  line-height: var(--lh, 1.35);
+  margin-top: calc(var(--mt, 0) * var(--pt));
+  margin-bottom: calc(var(--mb, 6) * var(--pt));
+  margin-left: calc(var(--ml, 0) * var(--pt));
+  margin-right: calc(var(--mr, 0) * var(--pt));
+  text-indent: calc(var(--ti, 0) * var(--pt));
+  background: var(--pbg, transparent);
+  border-top: var(--bt, none);
+  border-right: var(--br, none);
+  border-bottom: var(--bb, none);
+  border-left: var(--bl, none);
+  padding: 0;
+}
+.docx-layout .docx-page :is(p, h1, h2, h3, h4, h5, h6):is([style*="--pbg"], [style*="--bt:"], [style*="--bb:"], [style*="--bl:"], [style*="--br:"]) {
+  padding: calc(2 * var(--pt)) calc(4 * var(--pt));
+}
+.docx-layout .docx-page h1 {
+  --fs: 16;
+  --fw: 700;
+  --mt: 12;
+  --mb: 4;
+}
+.docx-layout .docx-page h1.doc-title {
+  --fs: 24;
+  --fw: 400;
+  --mt: 0;
+  --mb: 6;
+}
+.docx-layout .docx-page p.doc-subtitle {
+  --fs: 12;
+  --c: #595959;
+  --mb: 8;
+}
+.docx-layout .docx-page h2 {
+  --fs: 13;
+  --fw: 700;
+  --mt: 10;
+  --mb: 4;
+}
+.docx-layout .docx-page h3 {
+  --fs: 12;
+  --fw: 700;
+  --mt: 8;
+  --mb: 3;
+}
+.docx-layout .docx-page :is(h4, h5, h6) {
+  --fs: 10.5;
+  --fw: 700;
+  --mt: 6;
+  --mb: 2;
+}
+.docx-layout .docx-page :is(h1, h2, h3, h4, h5, h6)[data-marker]::before {
+  content: attr(data-marker) " ";
+}
+.docx-layout .docx-page [data-al="left"] {
+  text-align: left;
+}
+.docx-layout .docx-page [data-al="center"] {
+  text-align: center;
+}
+.docx-layout .docx-page [data-al="right"] {
+  text-align: right;
+}
+.docx-layout .docx-page [data-al="justify"] {
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+.docx-layout .docx-page blockquote {
+  margin: calc(6 * var(--pt)) calc(24 * var(--pt));
+  padding: calc(2 * var(--pt)) calc(10 * var(--pt));
+  border-left: max(2px, calc(2 * var(--pt))) solid #bbb;
+  color: #444;
+}
+.docx-layout .docx-page .w-blank {
+  min-height: calc(var(--fs, 10.5) * var(--pt) * 1.2);
+  margin-top: calc(var(--mt, 0) * var(--pt));
+  margin-bottom: calc(var(--mb, 0) * var(--pt));
+}
+
+/* インライン文字書式 */
+.docx-layout .docx-page span[style*="--ff"] {
+  font-family: var(--ff);
+}
+.docx-layout .docx-page span[style*="--fs"] {
+  font-size: calc(var(--fs) * var(--pt));
+}
+.docx-layout .docx-page span[style*="--c"] {
+  color: var(--c);
+}
+.docx-layout .docx-page span[style*="--rbg"] {
+  background: var(--rbg);
+}
+.docx-layout .docx-page span[style*="--fw"] {
+  font-weight: var(--fw);
+}
+.docx-layout .docx-page span[style*="--fi"] {
+  font-style: var(--fi);
+}
+.docx-layout .docx-page span[style*="--ls"] {
+  letter-spacing: calc(var(--ls) * var(--pt));
+}
+.docx-layout .docx-page [data-u="solid"] {
+  text-decoration: underline solid var(--uc, currentColor);
+}
+.docx-layout .docx-page [data-u="double"] {
+  text-decoration: underline double var(--uc, currentColor);
+}
+.docx-layout .docx-page [data-u="dotted"] {
+  text-decoration: underline dotted var(--uc, currentColor);
+}
+.docx-layout .docx-page [data-u="dashed"] {
+  text-decoration: underline dashed var(--uc, currentColor);
+}
+.docx-layout .docx-page [data-u="wavy"] {
+  text-decoration: underline wavy var(--uc, currentColor);
+}
+.docx-layout .docx-page [data-caps="all"] {
+  text-transform: uppercase;
+}
+.docx-layout .docx-page [data-caps="small"] {
+  font-variant-caps: small-caps;
+}
+.docx-layout .docx-page .w-tab {
+  display: inline-block;
+  min-width: calc(28 * var(--pt));
+  white-space: pre;
+}
+.docx-layout .docx-page a {
+  color: #0563c1;
+  text-decoration: underline;
+}
+.docx-layout .docx-page .w-math {
+  font-family: "Cambria Math", "Yu Mincho", serif;
+  font-style: italic;
+}
+
+/* 箇条書き（data-marker を ::before で出して DOM テキストを変えない） */
+.docx-layout .docx-page :is(ul, ol) {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+.docx-layout .docx-page li {
+  margin-left: calc(var(--ml, 24) * var(--pt));
+  text-indent: calc(var(--ti, -18) * var(--pt));
+  margin-bottom: calc(var(--mb, 3) * var(--pt));
+}
+.docx-layout .docx-page li[data-marker]::before {
+  content: attr(data-marker);
+  display: inline-block;
+  min-width: max(0px, calc(var(--ti, -18) * -1 * var(--pt)));
+  padding-right: calc(4 * var(--pt));
+  text-indent: 0;
+  box-sizing: border-box;
+}
+
+/* 表 */
+.docx-layout .docx-page .w-tbl {
+  margin: calc(6 * var(--pt)) 0;
+  overflow-x: auto;
+}
+.docx-layout .docx-page .w-tbl table {
+  width: var(--tw, auto);
+  max-width: 100%;
+  margin: 0;
+  margin-left: calc(var(--tind, 0) * var(--pt));
+  border-collapse: collapse;
+  table-layout: auto;
+}
+.docx-layout .docx-page .w-tbl[style*="--tw"] table:has(> colgroup) {
+  table-layout: fixed;
+}
+.docx-layout .docx-page .w-tbl[data-al="center"] table {
+  margin-left: auto;
+  margin-right: auto;
+}
+.docx-layout .docx-page .w-tbl[data-al="right"] table {
+  margin-left: auto;
+}
+.docx-layout .docx-page .w-tbl tr[style*="--trh"] {
+  height: calc(var(--trh) * var(--pt));
+}
+.docx-layout .docx-page .w-tbl :is(td, th) {
+  border-top: var(--bt, none);
+  border-right: var(--br, none);
+  border-bottom: var(--bb, none);
+  border-left: var(--bl, none);
+  background: var(--cbg, transparent);
+  padding: calc(max(1.5, var(--pt-c, 2)) * var(--pt)) calc(var(--pr-c, 5.4) * var(--pt)) calc(max(1.5, var(--pb-c, 2)) * var(--pt)) calc(var(--pl-c, 5.4) * var(--pt));
+  vertical-align: top;
+  font-weight: inherit;
+  width: var(--cw, auto);
+  overflow-wrap: break-word;
+}
+.docx-layout .docx-page .w-tbl :is(td, th)[data-va="center"] {
+  vertical-align: middle;
+}
+.docx-layout .docx-page .w-tbl :is(td, th)[data-va="bottom"] {
+  vertical-align: bottom;
+}
+.docx-layout .docx-page .w-tbl :is(td, th) > :is(p, h1, h2, h3, h4, h5, h6) {
+  margin-top: calc(var(--mt, 0) * var(--pt));
+  margin-bottom: calc(var(--mb, 0) * var(--pt));
+}
+
+/* 画像・図形・テキストボックス */
+.docx-layout .docx-page .w-img {
+  display: inline-block;
+  position: relative;
+  overflow: hidden;
+  vertical-align: bottom;
+  max-width: 100%;
+}
+.docx-layout .docx-page .w-img[style*="--iw"] {
+  width: min(100%, calc(var(--iw) * var(--pt)));
+}
+.docx-layout .docx-page .w-img[style*="--ih"] {
+  aspect-ratio: var(--iw) / var(--ih);
+}
+.docx-layout .docx-page .w-img img {
+  display: block;
+  width: var(--cw, 100%);
+  height: var(--ch, auto);
+  max-width: none;
+  margin-left: var(--cl, 0);
+  margin-top: var(--ct, 0);
+}
+.docx-layout .docx-page [data-float="right"] {
+  float: right;
+  margin: 0 0 calc(6 * var(--pt)) calc(12 * var(--pt));
+}
+.docx-layout .docx-page [data-float="left"] {
+  float: left;
+  margin: 0 calc(12 * var(--pt)) calc(6 * var(--pt)) 0;
+}
+.docx-layout .docx-page [data-float="center"] {
+  display: block;
+  margin: calc(6 * var(--pt)) auto;
+}
+.docx-layout .docx-page .w-shape {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  width: min(100%, calc(var(--sw, 240) * var(--pt)));
+  min-height: calc(var(--sh, 24) * var(--pt));
+  margin: calc(4 * var(--pt)) 0;
+  background: var(--fill, none);
+}
+.docx-layout .docx-page .w-shape[style*="--ln"]:not([data-geo="path"]) {
+  border: max(1px, calc(var(--lw, 0.75) * var(--pt))) solid var(--ln);
+}
+.docx-layout .docx-page .w-shape[data-dash]:not([data-geo="path"]) {
+  border-style: dashed;
+}
+.docx-layout .docx-page .w-shape[data-geo="roundRect"] {
+  border-radius: calc(var(--rad, 4) * var(--pt));
+}
+.docx-layout .docx-page .w-shape[data-geo="ellipse"] {
+  border-radius: 50%;
+}
+.docx-layout .docx-page .w-geo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.docx-layout .docx-page .w-geo path {
+  fill: var(--sf, none);
+  stroke: var(--ln, none);
+  stroke-width: max(1px, calc(var(--lw, 0) * var(--pt)));
+  vector-effect: non-scaling-stroke;
+}
+.docx-layout .docx-page .w-shape-tx {
+  position: relative;
+  z-index: 1;
+  padding: calc(4 * var(--pt)) calc(7 * var(--pt));
+}
+.docx-layout .docx-page .w-smart {
+  margin: calc(6 * var(--pt)) 0;
+  padding: calc(6 * var(--pt)) calc(10 * var(--pt));
+  border: 1px dashed #bbb;
+  background: #fafafa;
+}
+.docx-layout .docx-notes {
+  width: calc(595.3 * 1.3333px * var(--doc-zoom, 1));
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 16px 32px;
+  background: #fff;
+  color: #222;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
 }
 
 /* ---------- PowerPoint ---------- */

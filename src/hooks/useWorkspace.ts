@@ -313,9 +313,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
                   ? d.sha256
                   : d.kind === "pdf"
                     ? `${d.cacheKey}\n${d.html}`
-                    : d.kind === "pptx"
-                      ? d.viewKey
-                      : d.html;
+                    : d.viewKey;
             setDoc((prev) => {
               if (prev && prev.sha256 === c.sha256 && view(prev) === view(c)) {
                 disposeDoc(c);

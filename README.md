@@ -235,7 +235,7 @@ Excel のノートはセル範囲に付けます（`anchor.type` が `"cell"`）
 | 形式 | 表示 | 位置の表示 | 版の判定（sha256） |
 | --- | --- | --- | --- |
 | Markdown (.md) | react-markdown + GFM（文字コードは UTF-8・Shift_JIS・EUC-JP などを判定） | ソースの行番号 `L12-14` ＋ 直前の見出し | ファイルそのもの |
-| Word (.docx) | mammoth.js で構造を HTML 化（見出し・段落・リスト・表・画像・リンク・脚注） | 段落番号 `¶12` ＋ 直前の見出し | 本文テキスト（再保存・書式・見出し設定の変更では変わらない） |
+| Word (.docx) | OOXML（document.xml・styles.xml・theme1.xml・numbering.xml 等）を直接読み、用紙幅・余白・書式・表・図形を再現する「紙面」と構造のみの「簡易」を切り替え | 段落番号 `¶12` ＋ 直前の見出し | 本文テキスト（再保存・書式・見出し設定の変更では変わらない） |
 | PowerPoint (.pptx) | 図形・画像・線をスライド上の位置どおりに並べた「図」と、文字のカードの「文字」を切り替え（発表者ノートも表示） | スライド番号 `S3` ＋ スライドのタイトル | スライドの文字と発表者ノート（再保存・書式の変更では変わらない） |
 | PDF (.pdf) | pdf.js でページを画像にし、上に透明な文字の層を重ねる（見た目はそのまま） | ページ番号 `p.2`＋直前の見出し（タグ付き PDF の構造かしおりから） | ページの文字（書き出し直しで日時などだけ変わっても変わらない） |
 | Excel (.xlsx / .xlsm / .xls) | SheetJS でセルの表示値を表に（シートのタブ・結合セル・列幅・表示形式） | `予算!B3:D5` ＋ 行・列の見出し | シート名とセルの表示値（再保存・書式の変更では変わらない） |
@@ -258,11 +258,13 @@ Excel のノートはセル範囲に付けます（`anchor.type` が `"cell"`）
 ```
 
 値は見出しレベル 1〜6、`0` は「自動判定されても見出しにしない」。見出しとして扱ったスタイルは、資料上部の「Word 変換情報」で確認できます。
-未対応のスタイル名も同じ欄に `Unrecognised paragraph style: 'xxx'` として表示されます。
 
-Word の制限:
-- フォント・色・ページ割りなどの見た目は再現しません（ページ番号も出せません）
-- テキストボックスや図形内の文字は表示されないことがあります。変換できなかった要素は資料の上部に一覧表示します
+Word の表示と制限:
+- ビューア上部の「紙面 / 簡易」で表示を切り替えられます（選んだほうを覚えます）。どちらの表示でも文字はそのまま選べ、付けたノートも同じです
+  - 紙面（既定）: 用紙幅・余白・段組み、テーマ色・フォント・文字サイズ・色・蛍光ペン・下線、段落の揃え・インデント・行間・罫線、表の罫線・塗り・結合・スタイル、箇条書き記号・番号、画像、DrawingML 図形・テキストボックス、ヘッダー/フッター、明示的な改ページ、脚注を再現します
+  - 簡易: 書式を省いた構造のみの表示（暗い紙面や狭い画面で読みやすい）
+- 自動改ページの正確なページ割り（ページ番号）は再現しません（明示的な改ページとセクション区切りのみ反映）
+- グラフ・埋め込みオブジェクト・EMF などの画像は目印だけを表示し、SmartArt・Word 数式は簡易表示します。再現できなかった要素は資料の上部に一覧表示します
 - 古い `.doc` 形式は非対応。Word が開いている間のロックファイル `~$xxx.docx` は一覧・監視から除外します
 
 ### PowerPoint
@@ -326,7 +328,7 @@ Excel の再アンカーは「記録位置に同じ値と見出し → 同じ値
 - `src-tauri/src/lib.rs` — ファイル一覧・読込・SHA-256・ノート書き込み（`.notes.json` 専用）・議事録とボードの書き出しの保存（保存ダイアログで選んだ `.md` / `.csv` のみ）・PDF のキャッシュ・フォルダ監視
 - `src/lib/anchor.ts` — アンカー作成と再アンカー（完全一致 → 文脈スコア → diff-match-patch あいまい検索 → 前後文脈）
 - `src/lib/dom.ts` — 表示 DOM ⇔ テキストオフセット変換
-- `src/lib/document.ts` / `docx.ts` — 形式ごとの読み込み（Word は 見出しスタイル判定 → mammoth → DOMPurify → 段落番号付与）
+- `src/lib/document.ts` / `docx.ts` / `docxDraw.ts` — 形式ごとの読み込み（Word は JSZip で OOXML を直接読み、書式・表・図形を CSS 変数化して HTML に → DOMPurify → 段落番号付与）
 - `src/lib/pptx.ts` / `pptxDraw.ts` — PowerPoint の読み込み（JSZip でスライドの XML を読み、スライドごとの HTML に） / 図形・線・色・書式を CSS 変数にする
 - `src/lib/pdf.ts` — PDF の読み込み（pdf.js でページ画像と文字の層の HTML に）。補助データは `vite.config.ts` の `pdfjsAssets` で同梱
 - `src/lib/sheet.ts` / `xlsx.ts` — Excel のシートデータとセル範囲アンカー（SheetJS に依存しない） / SheetJS による読み込み
@@ -348,7 +350,7 @@ Excel の再アンカーは「記録位置に同じ値と見出し → 同じ値
 このアプリは MIT ライセンスです（`LICENSE`）。同梱しているライブラリ・データのライセンスは `THIRD_PARTY_LICENSES.md` にまとめ、ビルドしたアプリにも同じファイルを入れています。
 依存を追加・更新したら `node scripts/make-third-party-licenses.mjs` で作り直してください（npm の本番依存と pdf.js の補助データが対象。Rust のクレートはまだ含めていません）。
 
-主なもの: pdf.js（Apache-2.0）、SheetJS（Apache-2.0）、mammoth（BSD-2-Clause）、JSZip（MIT または GPL-3.0 から MIT を選択）、DOMPurify（MPL-2.0 または Apache-2.0）、diff-match-patch（Apache-2.0）、React ほか（MIT）。
+主なもの: pdf.js（Apache-2.0）、SheetJS（Apache-2.0）、JSZip（MIT または GPL-3.0 から MIT を選択）、DOMPurify（MPL-2.0 または Apache-2.0）、diff-match-patch（Apache-2.0）、React ほか（MIT）。
 pdf.js の補助データは Adobe CMaps（BSD-3-Clause）、PDFium の JBIG2（BSD-3-Clause）、OpenJPEG（BSD-2-Clause）、qcms（MIT）など。
 
 ## 今後の拡張

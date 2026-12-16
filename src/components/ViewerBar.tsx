@@ -1,8 +1,11 @@
+import type { ReactNode } from "react";
 import type { PaperTone } from "../lib/viewerPrefs";
 
 interface Props {
   /** 左側に出す現在位置などの短い表示（例: "p.3 / 12"） */
   status?: string;
+  /** 形式固有の追加コントロール（Word の 紙面/簡易 切替など） */
+  extra?: ReactNode;
   /** 現在の実効倍率（%） */
   zoomPct: number;
   minPct: number;
@@ -25,6 +28,14 @@ export function ViewerBar(props: Props) {
     <div className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-2 py-0.5 text-xs text-dim">
       {status && <span className="truncate">{status}</span>}
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        {props.extra && (
+          <>
+            {props.extra}
+            <span className="select-none text-line" aria-hidden="true">
+              |
+            </span>
+          </>
+        )}
         <div className="flex items-center gap-0.5" role="group" aria-label="表示倍率">
           <button
             type="button"

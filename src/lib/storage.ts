@@ -10,6 +10,8 @@ export const LS_KEYS = {
   tocOpen: `${PREFIX}tocOpen`,
   /** PowerPoint の表示（"cards" で文字のカード。既定は図） */
   pptxView: `${PREFIX}pptxView`,
+  /** Word の表示（"simple" で簡易表示。既定は紙面） */
+  docxView: `${PREFIX}docxView`,
   /** 紙面のトーン（"dark" で暗い紙面。既定は明るい紙面） */
   paperTone: `${PREFIX}paperTone`,
   /** Markdown・Word・PowerPoint・Excel の表示倍率（% 整数。既定は 100） */

@@ -152,6 +152,8 @@ export function Viewer(props: Props) {
   const [tocOpen, setTocOpen] = useState(() => lsGet(LS_KEYS.tocOpen) !== "0");
   /** PowerPoint の表示: 図（位置・書式どおり）か、文字のカード。同じ HTML を CSS で切り替えるので、アンカーには影響しない */
   const [pptxView, setPptxView] = useState<"layout" | "cards">(() => (lsGet(LS_KEYS.pptxView) === "cards" ? "cards" : "layout"));
+  /** Word の表示: 紙面（書式・余白・表罫線どおり）か、簡易（構造のみ）。同じ HTML を CSS で切り替えるので、アンカーには影響しない */
+  const [docxView, setDocxView] = useState<"layout" | "simple">(() => (lsGet(LS_KEYS.docxView) === "simple" ? "simple" : "layout"));
   /**
    * 目次から移動した見出し。利用者が自分でスクロールするまでは、これを「いまの節」にする
    * （資料の末尾の短い節は画面の上 1/3 まで来ないため）
@@ -575,10 +577,41 @@ export function Viewer(props: Props) {
   const bodyStyle: CSSProperties | undefined =
     doc.kind !== "pdf" ? ({ "--doc-zoom": String(prefs.docZoom / 100) } as CSSProperties) : undefined;
 
+  const docxToggle =
+    doc.kind === "docx" ? (
+      <div className="flex items-center gap-1" role="group" aria-label="Word の表示">
+        {(
+          [
+            ["layout", "紙面", "Word の書式・用紙余白どおりに表示"],
+            ["simple", "簡易", "書式を省いて読みやすく表示"],
+          ] as const
+        ).map(([v, label, title]) => (
+          <button
+            key={v}
+            type="button"
+            className={`cursor-pointer px-1 ${docxView === v ? "bg-fg text-bg" : "hover:bg-line hover:text-fg"}`}
+            title={title}
+            aria-pressed={docxView === v}
+            onClick={() => {
+              lsSet(LS_KEYS.docxView, v);
+              window.getSelection()?.removeAllRanges();
+              setFloatPos(null);
+              setDocxView(v);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    ) : undefined;
+
+  const isPaperDesk = doc.kind === "docx" && docxView === "layout";
+
   const view = (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <ViewerBar
         status={barStatus}
+        extra={docxToggle}
         zoomPct={zoomPct}
         minPct={zoomSteps[0]}
         maxPct={zoomSteps[zoomSteps.length - 1]}
@@ -589,11 +622,15 @@ export function Viewer(props: Props) {
         onZoomFit={onZoomFit}
         paperTone={prefs.paperTone}
         onToggleTone={prefs.togglePaperTone}
-        toneTitle={doc.kind === "pdf" || (doc.kind === "pptx" && pptxView === "layout") ? "背景の明るさを切り替え（明 / 暗）" : "紙面の明るさを切り替え（明 / 暗）"}
+        toneTitle={
+          doc.kind === "pdf" || (doc.kind === "pptx" && pptxView === "layout") || isPaperDesk
+            ? "背景の明るさを切り替え（明 / 暗）"
+            : "紙面の明るさを切り替え（明 / 暗）"
+        }
       />
       <div
         ref={scrollRef}
-        className={`relative min-h-0 flex-1 overflow-auto bg-paper ${prefs.paperTone === "dark" ? "paper-dark" : ""}`}
+        className={`relative min-h-0 flex-1 overflow-auto ${isPaperDesk ? "docx-desk" : "bg-paper"} ${prefs.paperTone === "dark" ? "paper-dark" : ""}`}
         onScroll={onScroll}
         onWheel={releaseJump}
         onPointerDown={releaseJump}
@@ -650,8 +687,12 @@ export function Viewer(props: Props) {
       <div
         key={doc.kind}
         ref={bodyRef}
-        className={`doc doc-${doc.kind}${doc.kind === "pptx" ? ` pptx-${pptxView}` : ""}`}
-        data-zoomed={doc.kind === "pptx" && pptxView === "layout" && prefs.docZoom !== 100 ? "1" : undefined}
+        className={`doc doc-${doc.kind}${doc.kind === "pptx" ? ` pptx-${pptxView}` : ""}${doc.kind === "docx" ? ` docx-${docxView}` : ""}`}
+        data-zoomed={
+          (doc.kind === "pptx" && pptxView === "layout" && prefs.docZoom !== 100) || (isPaperDesk && prefs.docZoom > 100)
+            ? "1"
+            : undefined
+        }
         style={bodyStyle}
         {...(doc.kind !== "markdown" ? { dangerouslySetInnerHTML: { __html: doc.html } } : {})}
         onClick={(e) => {

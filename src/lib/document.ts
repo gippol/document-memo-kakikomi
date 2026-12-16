@@ -16,7 +16,17 @@ import type { SheetBook } from "./sheet";
  */
 export type LoadedDoc =
   | { kind: "markdown"; content: string; sha256: string; encoding: string }
-  | { kind: "docx"; html: string; sha256: string; warnings: string[]; headingStyles: Record<string, number> }
+  | {
+      kind: "docx";
+      html: string;
+      sha256: string;
+      warnings: string[];
+      headingStyles: Record<string, number>;
+      /** 画像の blob URL（disposeDoc で解放する） */
+      urls: string[];
+      /** 表示内容の比較用（blob URL は読み込むたびに変わるので、画像の名前に置き換えたもの） */
+      viewKey: string;
+    }
   | { kind: "xlsx"; book: SheetBook; sha256: string; warnings: string[] }
   | {
       kind: "pptx";
@@ -46,7 +56,7 @@ export type TextDoc = Exclude<LoadedDoc, { kind: "xlsx" }>;
 /** 表示しなくなった資料の blob URL などを解放する（PDF のページ画像・PowerPoint の画像） */
 export function disposeDoc(d: LoadedDoc): void {
   if (d.kind === "pdf") d.images.dispose();
-  else if (d.kind === "pptx") for (const u of d.urls) URL.revokeObjectURL(u);
+  else if (d.kind === "pptx" || d.kind === "docx") for (const u of d.urls) URL.revokeObjectURL(u);
 }
 
 export interface LoadOptions {
@@ -72,7 +82,7 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
   }
   if (kind === "docx") {
     const bytes = await api.readDocumentBytes(root, path);
-    // mammoth は大きいので Word を開くときだけ読み込む
+    // Word の OOXML 解析は開くときだけ読み込む
     const { docxToHtml } = await import("./docx");
     let converted;
     try {
@@ -85,6 +95,8 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
       html: converted.html,
       warnings: converted.warnings,
       headingStyles: converted.headingStyles,
+      urls: converted.urls,
+      viewKey: converted.viewKey,
       sha256: await sha256Hex(converted.text),
     };
   }
