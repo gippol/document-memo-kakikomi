@@ -1,5 +1,7 @@
 import { api } from "./api";
 import { sha256Hex, sha256HexBytes } from "./hash";
+import { loadKatex } from "./katex";
+import { hasMarkdownMath } from "./markdownMath";
 import type { PageImages, PdfCache } from "./pdf";
 import type { HeadingOverrides } from "./docx";
 import type { SheetBook } from "./sheet";
@@ -78,6 +80,12 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
   const kind = docKind(path);
   if (kind === "markdown") {
     const { content, sha256, encoding } = await api.readDocument(root, path);
+    // 数式を含む Markdown は表示前に KaTeX を読み込んでおく（初回の描画から数式で出し、アンカー・ジャンプのずれを防ぐ）
+    if (hasMarkdownMath(content)) {
+      await loadKatex().catch(() => {
+        /* 読み込めなければ元の文字のまま表示する */
+      });
+    }
     return { kind, content, sha256, encoding };
   }
   if (kind === "docx") {

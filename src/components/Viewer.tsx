@@ -7,6 +7,8 @@ import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import { trimRange, type AnchorLocation } from "../lib/anchor";
 import type { TextDoc } from "../lib/document";
 import { headingElements, headingSpans, linesOfRange, locateInHtml, pageSpans, slideSpans, TextIndex, type PageSpan, type SlideSpan } from "../lib/dom";
+import { renderKatex, useKatex, type Katex } from "../lib/katex";
+import { hasMarkdownMath, remarkMath } from "../lib/markdownMath";
 import { NOTE_KINDS, type NoteKind } from "../lib/noteMeta";
 import type { HeadingSpan, PlaceOption } from "../lib/place";
 import { LS_KEYS, lsGet, lsSet } from "../lib/storage";
@@ -97,7 +99,53 @@ function resolveRelative(baseFile: string, src: string): string {
   return parts.join("/");
 }
 
-const Markdown = memo(function Markdown({ content, docAbsPath }: { content: string; docAbsPath: string }) {
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeSourceLines];
+
+type MathElementProps = Record<string, unknown> & {
+  className?: string;
+  "data-math"?: string;
+  "data-math-raw"?: string;
+};
+
+/** Markdown 本文中の数式要素（KaTeX は output: "html" を使い、TextIndex の重複テキストを防ぐ） */
+function DocMath({
+  tag,
+  tex,
+  raw,
+  display,
+  katex,
+  className,
+  rest,
+}: {
+  tag: "div" | "span";
+  tex: string;
+  raw: string;
+  display: boolean;
+  katex: Katex | null;
+  className?: string;
+  rest: Record<string, unknown>;
+}) {
+  const html = useMemo(() => (katex ? renderKatex(katex, tex, display, "html") : null), [katex, tex, display]);
+  const Tag = tag;
+  if (!html) {
+    return (
+      <Tag {...rest} className={className}>
+        {raw}
+      </Tag>
+    );
+  }
+  if ("error" in html) {
+    return (
+      <Tag {...rest} className={className ? `${className} math-error` : "math-error"} title={`数式を表示できません: ${html.error}`}>
+        {raw}
+      </Tag>
+    );
+  }
+  return <Tag {...rest} className={className} dangerouslySetInnerHTML={{ __html: html.ok }} />;
+}
+
+const Markdown = memo(function Markdown({ content, docAbsPath, katex }: { content: string; docAbsPath: string; katex: Katex | null }) {
   const components: Components = {
     // クリック処理は本文コンテナでまとめて行う
     a: ({ href, children, node: _node, ...rest }) => (
@@ -115,9 +163,42 @@ const Markdown = memo(function Markdown({ content, docAbsPath }: { content: stri
       const url = !s || /^data:/i.test(s) ? s : convertFileSrc(resolveRelative(docAbsPath, s));
       return <img {...rest} src={url} alt={alt} />;
     },
+    div: ({ node: _node, children, ...rawProps }) => {
+      const { "data-math": tex, "data-math-raw": raw, className, ...rest } = rawProps as MathElementProps;
+      if (typeof tex === "string") {
+        return <DocMath tag="div" tex={tex} raw={typeof raw === "string" ? raw : `$$\n${tex}\n$$`} display katex={katex} className={className} rest={rest} />;
+      }
+      return (
+        <div {...rest} className={className}>
+          {children}
+        </div>
+      );
+    },
+    span: ({ node: _node, children, ...rawProps }) => {
+      const { "data-math": tex, "data-math-raw": raw, className, ...rest } = rawProps as MathElementProps;
+      if (typeof tex === "string") {
+        const display = typeof className === "string" && className.split(/\s+/).includes("math-display");
+        return (
+          <DocMath
+            tag="span"
+            tex={tex}
+            raw={typeof raw === "string" ? raw : display ? `$$${tex}$$` : `$${tex}$`}
+            display={display}
+            katex={katex}
+            className={className}
+            rest={rest}
+          />
+        );
+      }
+      return (
+        <span {...rest} className={className}>
+          {children}
+        </span>
+      );
+    },
   };
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSourceLines]} components={components}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components}>
       {content}
     </ReactMarkdown>
   );
@@ -137,6 +218,9 @@ function setHighlight(name: string, ranges: Range[], priority: number) {
 export function Viewer(props: Props) {
   const { ref, doc, docAbsPath, highlights, activeId, pending, prefs } = props;
   const docKey = doc.kind === "markdown" ? doc.content : doc.html;
+  const mdContent = doc.kind === "markdown" ? doc.content : "";
+  const needsMath = useMemo(() => mdContent !== "" && hasMarkdownMath(mdContent), [mdContent]);
+  const katex = useKatex(needsMath);
   const scrollRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [floatPos, setFloatPos] = useState<{ top: number; left: number } | null>(null);
@@ -218,7 +302,7 @@ export function Viewer(props: Props) {
     cbRef.current.onTextReady(index.text, spans, ps, hs);
     setTextVersion((v) => v + 1);
     setFloatPos(null);
-  }, [docKey]);
+  }, [docKey, katex]);
 
   // PDF: 表示倍率（幅合わせ / 手動ズーム）を --total-scale-factor に反映する（文字の層も一緒に伸び縮みする）
   useEffect(() => {
@@ -711,7 +795,7 @@ export function Viewer(props: Props) {
           if (off !== null) props.onClickOffset(off);
         }}
       >
-        {doc.kind === "markdown" ? <Markdown content={doc.content} docAbsPath={docAbsPath} /> : undefined}
+        {doc.kind === "markdown" ? <Markdown content={doc.content} docAbsPath={docAbsPath} katex={katex} /> : undefined}
       </div>
       {floatPos && (
         <button

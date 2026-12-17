@@ -1387,12 +1387,15 @@ body {
   background: rgb(106 169 235 / 0.16);
 }
 
-/* コメントの数式（MathText）。KaTeX の CSS は後から読み込まれるので、.math-display の下で上書きする */
+/* 数式（MathText・Markdown 本文）。KaTeX の CSS は後から読み込まれるので、.math-display の下で上書きする */
 .math-display .katex-display {
   margin: 0.25em 0;
-  /* 幅の広い数式は横にスクロールする（ノートの欄を広げない） */
+  /* 幅の広い数式は横にスクロールする（ノートの欄や紙面を広げない） */
   overflow-x: auto;
   overflow-y: hidden;
+}
+.doc .math-display .katex-display {
+  margin: 0.9em 0;
 }
 .math-error {
   color: var(--color-warn);
