@@ -4,6 +4,7 @@ import type { Layout } from "../hooks/usePaneLayout";
 import type { useRedSheet } from "../hooks/useRedSheet";
 import { NOTES_SUFFIX } from "../lib/notesFile";
 import { RED_SHEET_LABEL } from "../lib/redSheet";
+import { FolderMenu } from "./FolderMenu";
 
 const SAVE_LABEL: Record<SaveState, string> = {
   none: "NOTES: ---",
@@ -21,7 +22,10 @@ export function AppHeader(props: {
   onToggleTree(): void;
   layout: Layout;
   onToggleLayout(): void;
+  recentFolders: string[];
   onPickFolder(): void;
+  onOpenFolder(root: string): void;
+  onRemoveRecent(root: string): void;
   onOpenBoard(): void;
   /** 一問一答カード（復習） */
   onOpenReview(): void;
@@ -35,7 +39,6 @@ export function AppHeader(props: {
   redSheet: ReturnType<typeof useRedSheet> | null;
 }) {
   const { root, currentPath, saveState } = props;
-  const rootName = root.split(/[\\/]/).filter(Boolean).pop();
   return (
     <header className="flex items-center gap-2 border-b border-line bg-panel px-2 py-1">
       <button onClick={props.onToggleTree} className={`btn ${props.treeOpen ? "on" : ""}`} title="ファイル一覧の表示切替">
@@ -44,9 +47,13 @@ export function AppHeader(props: {
       <button onClick={props.onToggleLayout} className="btn" title="資料とノートの配置を切り替え（左右 / 上下）">
         {props.layout === "side" ? "左右" : "上下"}
       </button>
-      <button onClick={props.onPickFolder} className="btn" title={root}>
-        {rootName}/
-      </button>
+      <FolderMenu
+        root={root}
+        recentFolders={props.recentFolders}
+        onPickFolder={props.onPickFolder}
+        onOpenFolder={props.onOpenFolder}
+        onRemoveRecent={props.onRemoveRecent}
+      />
       <button onClick={props.onOpenBoard} className="btn" title="フォルダ全体の未完了の宿題・質問・リスクと、決定事項の台帳">
         BOARD
       </button>

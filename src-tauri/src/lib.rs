@@ -618,12 +618,37 @@ fn remember_folder(list: Vec<String>, root: &str) -> Vec<String> {
         .collect()
 }
 
+/// 一覧から指定したフォルダを外す（順序は保つ）。
+fn forget_folder(list: Vec<String>, root: &str) -> Vec<String> {
+    list.into_iter().filter(|r| r != root).collect()
+}
+
 fn write_allowed_folders(path: &Path, list: &[String]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("設定を保存できません: {e}"))?;
     }
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     fs::write(path, json).map_err(|e| format!("設定を保存できません: {e}"))
+}
+
+/// 最近開いた（許可済みの）フォルダの一覧を新しい順で返す。
+/// 共有フォルダが切断されていても UI が固まらないよう、ここでは各パスの存在確認は行わない。
+#[tauri::command]
+fn list_allowed_folders(app: AppHandle) -> Result<Vec<String>, String> {
+    Ok(read_allowed_folders(&allowed_folders_path(&app)?))
+}
+
+/// 指定したフォルダを「最近開いたフォルダ」の許可一覧から外し、更新後の一覧を返す。
+#[tauri::command]
+fn remove_allowed_folder(app: AppHandle, root: String) -> Result<Vec<String>, String> {
+    let path = allowed_folders_path(&app)?;
+    let prev = read_allowed_folders(&path);
+    let prev_len = prev.len();
+    let next = forget_folder(prev, &root);
+    if next.len() != prev_len {
+        write_allowed_folders(&path, &next)?;
+    }
+    Ok(next)
 }
 
 /// フォルダ選択ダイアログを出し、選ばれたフォルダを「開いてよいフォルダ」として覚える。
@@ -657,7 +682,9 @@ async fn pick_folder(app: AppHandle, window: tauri::Window) -> Result<Option<Str
 ///   （フォルダを切り替えると前のフォルダの画像は即座に配信対象外になる）
 #[tauri::command]
 fn open_folder(app: AppHandle, state: State<FolderState>, root: String) -> Result<(), String> {
-    if !read_allowed_folders(&allowed_folders_path(&app)?).contains(&root) {
+    let allowed_path = allowed_folders_path(&app)?;
+    let allowed = read_allowed_folders(&allowed_path);
+    if !allowed.contains(&root) {
         return Err(format!("「資料フォルダを開く」からもう一度選んでください: {root}"));
     }
     let root_path = PathBuf::from(&root);
@@ -685,6 +712,10 @@ fn open_folder(app: AppHandle, state: State<FolderState>, root: String) -> Resul
     watcher
         .watch(&root_path, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
+    // 最近開いた順の先頭に上げる（保存失敗しても開くこと自体は続行する）
+    if allowed.first().map(String::as_str) != Some(root.as_str()) {
+        let _ = write_allowed_folders(&allowed_path, &remember_folder(allowed, &root));
+    }
     let mut guard = state
         .0
         .lock()
@@ -983,6 +1014,8 @@ pub fn run() {
             save_export,
             pick_folder,
             open_folder,
+            list_allowed_folders,
+            remove_allowed_folder,
             pdf_cache_get,
             pdf_cache_put
         ])
@@ -1011,6 +1044,13 @@ mod tests {
         assert_eq!(r.len(), ALLOWED_FOLDERS_MAX);
         assert_eq!(r[0], "new");
         assert!(!r.contains(&(ALLOWED_FOLDERS_MAX - 1).to_string()));
+    }
+
+    #[test]
+    fn forget_folder_removes_target_and_preserves_order() {
+        let list = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        assert_eq!(forget_folder(list.clone(), "b"), vec!["a", "c"]);
+        assert_eq!(forget_folder(list, "none"), vec!["a", "b", "c"]);
     }
 
     #[test]

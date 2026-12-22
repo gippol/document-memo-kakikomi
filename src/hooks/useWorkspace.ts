@@ -5,7 +5,7 @@ import { disposeDoc, loadDocument, type LoadedDoc } from "../lib/document";
 import type { PageSpan, SlideSpan } from "../lib/dom";
 import type { HeadingSpan } from "../lib/place";
 import { mergeNotesFiles, NOTES_SUFFIX, parseNotesFile, serializeNotesFile } from "../lib/notesFile";
-import { LS_KEYS, lsGet, lsSet } from "../lib/storage";
+import { LS_KEYS, lsGet, lsRemove, lsSet } from "../lib/storage";
 import { useNotesStore } from "./useNotesStore";
 
 interface Options {
@@ -43,6 +43,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const [templates, setTemplates] = useState<NoteTemplate[]>(DEFAULT_CONFIG.templates);
   /** 操作の結果のお知らせ（閉じるまで表示） */
   const [notice, setNotice] = useState<string | null>(null);
+  /** 最近開いた（許可済みの）フォルダ一覧（新しい順） */
+  const [recentFolders, setRecentFolders] = useState<string[]>([]);
 
   const rootRef = useRef<string | null>(null);
   const pathRef = useRef<string | null>(null);
@@ -53,6 +55,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const folderSeq = useRef(0);
   const configSeq = useRef(0);
   const reloadSeq = useRef(0);
+  const recentSeq = useRef(0);
   const docReloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notes = useNotesStore({
@@ -150,6 +153,30 @@ export function useWorkspace({ onBeforeOpen }: Options) {
     }
   }, []);
 
+  const refreshRecentFolders = useCallback(async () => {
+    const seq = ++recentSeq.current;
+    try {
+      const list = await api.listAllowedFolders();
+      if (seq === recentSeq.current) setRecentFolders(list);
+    } catch {
+      /* 履歴が読めなくてもフォルダ選択ダイアログからは開ける */
+    }
+  }, []);
+
+  const removeRecentFolder = useCallback(async (target: string) => {
+    const seq = ++recentSeq.current;
+    try {
+      const next = await api.removeAllowedFolder(target);
+      if (seq === recentSeq.current) setRecentFolders(next);
+      // 履歴から外したフォルダが次回起動時に自動オープンされてエラーにならないよう掃除する
+      if (lsGet(LS_KEYS.lastRoot) === target) lsRemove(LS_KEYS.lastRoot);
+      lsRemove(LS_KEYS.lastDoc(target));
+      setError((prev) => (prev && prev.includes(target) ? null : prev));
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  }, []);
+
   const openFolder = useCallback(
     async (r: string) => {
       const fSeq = ++folderSeq.current;
@@ -165,6 +192,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         // バックエンドにフォルダを登録してから読む（登録したフォルダ以外は読み書きできない）
         await api.openFolder(r);
         if (fSeq !== folderSeq.current) return;
+        void refreshRecentFolders();
         const list = await api.listDocuments(r);
         if (fSeq !== folderSeq.current) return;
         rootRef.current = r;
@@ -192,7 +220,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         if (fSeq === folderSeq.current) setError(errMsg(e));
       }
     },
-    [flushSave, openDoc, loadConfig, resetNotes],
+    [flushSave, openDoc, loadConfig, resetNotes, refreshRecentFolders],
   );
 
   /**
@@ -241,12 +269,19 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   );
 
   const pickFolder = async () => {
-    const r = await api.pickFolder();
-    if (r) await openFolder(r);
+    try {
+      const r = await api.pickFolder();
+      if (!r) return;
+      void refreshRecentFolders();
+      await openFolder(r);
+    } catch (e) {
+      setError(errMsg(e));
+    }
   };
 
-  // 前回開いていたフォルダを開く
+  // 前回開いていたフォルダと最近開いたフォルダ一覧を読み込む
   useEffect(() => {
+    void refreshRecentFolders();
     const last = lsGet(LS_KEYS.lastRoot);
     if (last) void openFolder(last);
     // 起動時に 1 回だけ（openFolder が作り直されても開き直さない）
@@ -365,6 +400,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
     openFolder,
     openDoc,
     pickFolder,
+    recentFolders,
+    removeRecentFolder,
     onTextReady,
   };
 }

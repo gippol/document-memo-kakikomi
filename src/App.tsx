@@ -77,8 +77,11 @@ export default function App() {
     dismissNotice,
     relinkNotes,
     notes,
+    openFolder,
     openDoc,
     pickFolder,
+    recentFolders,
+    removeRecentFolder,
     onTextReady,
   } = useWorkspace({
     // 資料を開く直前に呼ばれる（描画の後なので、下で作る list・jump・undo を使える）
@@ -364,7 +367,13 @@ export default function App() {
   if (!root) {
     return (
       <>
-        <WelcomeScreen error={error} onPickFolder={pickFolder} />
+        <WelcomeScreen
+          error={error}
+          recentFolders={recentFolders}
+          onPickFolder={pickFolder}
+          onOpenFolder={(r) => void openFolder(r)}
+          onRemoveRecent={(r) => void removeRecentFolder(r)}
+        />
         {closeGuard.pendingReasons && (
           <CloseConfirmDialog
             reasons={closeGuard.pendingReasons}
@@ -385,7 +394,10 @@ export default function App() {
         onToggleTree={() => setTreeOpen((o) => !o)}
         layout={layout}
         onToggleLayout={toggleLayout}
+        recentFolders={recentFolders}
         onPickFolder={pickFolder}
+        onOpenFolder={(r) => void openFolder(r)}
+        onRemoveRecent={(r) => void removeRecentFolder(r)}
         onOpenBoard={() => setBoardOpen(true)}
         onOpenReview={() => setReviewOpen(true)}
         author={<AuthorSetting author={author} setting={authorSetting} gitName={gitName} onChange={setAuthorSetting} />}

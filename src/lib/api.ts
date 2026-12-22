@@ -86,6 +86,10 @@ export const api = {
     invoke<string | null>("save_export", { root, format, fileName, content }),
   /** 資料フォルダを登録して監視を始める。ほかのコマンドはこのフォルダに対してのみ動く */
   openFolder: (root: string) => invoke<void>("open_folder", { root }),
+  /** 最近開いた（許可済みの）フォルダの一覧を新しい順で返す */
+  listAllowedFolders: () => invoke<string[]>("list_allowed_folders"),
+  /** 指定したフォルダを最近開いたフォルダ一覧から外し、更新後の一覧を返す */
+  removeAllowedFolder: (root: string) => invoke<string[]>("remove_allowed_folder", { root }),
   onFsChanged: (cb: (paths: string[]) => void): Promise<UnlistenFn> =>
     listen<string[]>("fs-changed", (e) => cb(e.payload)),
 };
