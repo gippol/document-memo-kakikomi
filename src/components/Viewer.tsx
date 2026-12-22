@@ -53,8 +53,8 @@ export interface ViewerHandle {
 interface Props {
   ref: Ref<ViewerHandle>;
   doc: TextDoc;
-  /** 資料の絶対パス（相対画像の解決に使う） */
-  docAbsPath: string;
+  /** 資料フォルダからの相対パス（相対画像の解決とフォルダ外参照の防止に使う） */
+  docPath: string;
   highlights: HighlightSpec[];
   activeId: string | null;
   pending: { start: number; end: number } | null;
@@ -83,20 +83,37 @@ function rehypeSourceLines() {
   return (tree: HNode) => walk(tree);
 }
 
-function resolveRelative(baseFile: string, src: string): string {
-  const parts = baseFile.replace(/\\/g, "/").split("/");
-  parts.pop();
-  for (const seg of src.split("/")) {
-    if (seg === "..") parts.pop();
-    else if (seg && seg !== ".") {
-      try {
-        parts.push(decodeURIComponent(seg));
-      } catch {
-        parts.push(seg);
-      }
-    }
+/**
+ * Markdown 内の相対画像パスを、資料フォルダからの相対パスへ解決する。
+ * 絶対パス・ドライブレター・スキーム付き URL・`..` で資料フォルダ外へ出るパスは null を返す。
+ */
+export function resolveRelativeImage(docRelPath: string, src: string): string | null {
+  const cleaned = src.trim().split(/[?#]/, 1)[0].replace(/\\/g, "/");
+  if (!cleaned) return null;
+  if (cleaned.startsWith("/") || /^[a-zA-Z]:/.test(cleaned) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) {
+    return null;
   }
-  return parts.join("/");
+  const parts = docRelPath.replace(/\\/g, "/").split("/");
+  parts.pop();
+  for (const rawSeg of cleaned.split("/")) {
+    let seg: string;
+    try {
+      seg = decodeURIComponent(rawSeg);
+    } catch {
+      // ファイル名に生の "%" を含む場合（例: 売上100%.png）はそのまま扱う
+      seg = rawSeg;
+    }
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+      continue;
+    }
+    // デコード後にパス区切りやドライブ指定が混入したものは拒否
+    if (seg.includes("/") || seg.includes("\\") || /^[a-zA-Z]:/.test(seg)) return null;
+    parts.push(seg);
+  }
+  return parts.length > 0 ? parts.join("/") : null;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
@@ -145,7 +162,7 @@ function DocMath({
   return <Tag {...rest} className={className} dangerouslySetInnerHTML={{ __html: html.ok }} />;
 }
 
-const Markdown = memo(function Markdown({ content, docAbsPath, katex }: { content: string; docAbsPath: string; katex: Katex | null }) {
+const Markdown = memo(function Markdown({ content, docPath, katex }: { content: string; docPath: string; katex: Katex | null }) {
   const components: Components = {
     // クリック処理は本文コンテナでまとめて行う
     a: ({ href, children, node: _node, ...rest }) => (
@@ -160,8 +177,13 @@ const Markdown = memo(function Markdown({ content, docAbsPath, katex }: { conten
       if (/^https?:/i.test(s)) {
         return <a href={s} title={s} className="remote-img" data-label={`外部画像: ${alt || s}`} />;
       }
-      const url = !s || /^data:/i.test(s) ? s : convertFileSrc(resolveRelative(docAbsPath, s));
-      return <img {...rest} src={url} alt={alt} />;
+      if (!s) return <img {...rest} alt={alt} />;
+      if (/^data:image\//i.test(s)) return <img {...rest} src={s} alt={alt} />;
+      const rel = resolveRelativeImage(docPath, s);
+      if (!rel) {
+        return <span className="remote-img" title={s} data-label={`フォルダ外の画像: ${alt || s}`} />;
+      }
+      return <img {...rest} src={convertFileSrc(rel, "docasset")} alt={alt} />;
     },
     div: ({ node: _node, children, ...rawProps }) => {
       const { "data-math": tex, "data-math-raw": raw, className, ...rest } = rawProps as MathElementProps;
@@ -216,7 +238,7 @@ function setHighlight(name: string, ranges: Range[], priority: number) {
 }
 
 export function Viewer(props: Props) {
-  const { ref, doc, docAbsPath, highlights, activeId, pending, prefs } = props;
+  const { ref, doc, docPath, highlights, activeId, pending, prefs } = props;
   const docKey = doc.kind === "markdown" ? doc.content : doc.html;
   const mdContent = doc.kind === "markdown" ? doc.content : "";
   const needsMath = useMemo(() => mdContent !== "" && hasMarkdownMath(mdContent), [mdContent]);
@@ -795,7 +817,7 @@ export function Viewer(props: Props) {
           if (off !== null) props.onClickOffset(off);
         }}
       >
-        {doc.kind === "markdown" ? <Markdown content={doc.content} docAbsPath={docAbsPath} katex={katex} /> : undefined}
+        {doc.kind === "markdown" ? <Markdown content={doc.content} docPath={docPath} katex={katex} /> : undefined}
       </div>
       {floatPos && (
         <button

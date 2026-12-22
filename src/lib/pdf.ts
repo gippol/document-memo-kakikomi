@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import {
   getDocument,
   GlobalWorkerOptions,
@@ -80,17 +81,70 @@ export interface PageParts {
   textLayerHtml: string;
 }
 
+/** PDF の文字の層で許可するインライン CSS プロパティ（pdf.js TextLayer と pagesToHtml が使うもののみ） */
+const ALLOWED_PDF_STYLE_PROPS = new Set([
+  "left",
+  "top",
+  "font-family",
+  "font-size",
+  "transform",
+  "--page-w",
+  "--page-h",
+  "--min-font-size",
+  "--font-height",
+  "--scale-x",
+  "--rotate",
+]);
+
+function sanitizePdfStyle(styleAttr: string): string {
+  const kept: string[] = [];
+  for (const decl of styleAttr.split(";")) {
+    const colon = decl.indexOf(":");
+    if (colon < 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+    if (!ALLOWED_PDF_STYLE_PROPS.has(prop) || !val) continue;
+    // 外部リソース参照や危険な CSS 関数を拒否
+    if (/(?:url|expression|image-set)\s*\(/i.test(val) || /@import/i.test(val)) continue;
+    kept.push(`${prop}:${val}`);
+  }
+  return kept.join(";");
+}
+
+/**
+ * PDF の文字の層 HTML を無害化する（生成時・キャッシュ読込時の両方で使う）。
+ * 許可する要素・属性・CSS プロパティを pdf.js TextLayer と見出しラッパーが出す最小限に絞る。
+ * img の src は Viewer が後から blob URL を入れるため許可しない。
+ */
+export function sanitizePdfHtml(html: string): string {
+  const clean = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ["section", "img", "div", "span", "br", "h1", "h2", "h3", "h4", "h5", "h6"],
+    ALLOWED_ATTR: ["class", "style", "dir", "role", "aria-hidden", "alt", "draggable", "data-page", "data-title"],
+    ALLOW_DATA_ATTR: false,
+  });
+  const tpl = document.createElement("template");
+  tpl.innerHTML = clean;
+  tpl.content.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+    const safe = sanitizePdfStyle(el.getAttribute("style") ?? "");
+    if (safe) el.setAttribute("style", safe);
+    else el.removeAttribute("style");
+  });
+  return tpl.innerHTML;
+}
+
 /** ページごとの部品から、表示する HTML を組み立てる */
 export function pagesToHtml(pages: PageParts[]): string {
-  return pages
-    .map(
-      (p) =>
-        `<section class="pdf-page" data-page="${p.no}" style="--page-w:${p.width};--page-h:${p.height}">` +
-        `<img class="pdf-img" alt="" draggable="false">` +
-        p.textLayerHtml +
-        `</section>`,
-    )
-    .join("");
+  return sanitizePdfHtml(
+    pages
+      .map(
+        (p) =>
+          `<section class="pdf-page" data-page="${p.no}" style="--page-w:${p.width};--page-h:${p.height}">` +
+          `<img class="pdf-img" alt="" draggable="false">` +
+          p.textLayerHtml +
+          `</section>`,
+      )
+      .join(""),
+  );
 }
 
 /** 文字の無いページについての警告 */
@@ -415,7 +469,7 @@ export function parseTextCache(data: ArrayBuffer | null): PdfText | null {
       Array.isArray(v.warnings) &&
       v.warnings.every((w) => typeof w === "string")
     ) {
-      return { html: v.html, text: v.text, warnings: v.warnings, pageCount: v.pageCount };
+      return { html: sanitizePdfHtml(v.html), text: v.text, warnings: v.warnings, pageCount: v.pageCount };
     }
   } catch {
     /* 壊れたキャッシュは使わない */

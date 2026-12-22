@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import { loadKatex } from "../lib/katex";
 import type { HeadingSpan } from "../lib/place";
-import { Viewer, type ViewerHandle } from "./Viewer";
+import { resolveRelativeImage, Viewer, type ViewerHandle } from "./Viewer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +28,7 @@ const PREFS: ViewerPrefs = {
   togglePaperTone: () => {},
 };
 
-function renderMarkdown(content: string) {
+function renderMarkdown(content: string, docPath = "sample.md") {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -40,7 +40,7 @@ function renderMarkdown(content: string) {
       <Viewer
         ref={viewerRef}
         doc={{ kind: "markdown", content, sha256: "test", encoding: "UTF-8" }}
-        docAbsPath="C:/docs/sample.md"
+        docPath={docPath}
         highlights={[]}
         activeId={null}
         pending={null}
@@ -82,7 +82,7 @@ describe("Viewer (Markdown 数式)", { timeout: 15_000 }, () => {
         <Viewer
           ref={viewerRef}
           doc={{ kind: "markdown", content: "式 $x^2$", sha256: "test2", encoding: "UTF-8" }}
-          docAbsPath="C:/docs/sample.md"
+          docPath="sample.md"
           highlights={[]}
           activeId={null}
           pending={null}
@@ -158,5 +158,32 @@ describe("Viewer (Markdown 数式)", { timeout: 15_000 }, () => {
     const { el } = renderMarkdown("> ```math\n> x^2\n> ```\n\n\\\\$y$");
     await settle(el);
     expect(el.querySelectorAll(".katex").length).toBe(2);
+  });
+});
+
+describe("resolveRelativeImage", () => {
+  it("資料フォルダ内の相対画像を解決する", () => {
+    expect(resolveRelativeImage("sample.md", "img/a.png")).toBe("img/a.png");
+    expect(resolveRelativeImage("sub/doc.md", "./a.png?v=1#top")).toBe("sub/a.png");
+    expect(resolveRelativeImage("sub/doc.md", "../img/%E5%9B%B31.png")).toBe("img/図1.png");
+    // ファイル名に生の "%" を含む画像も表示できる
+    expect(resolveRelativeImage("sample.md", "img/売上100%.png")).toBe("img/売上100%.png");
+  });
+
+  it("資料フォルダ外への移動・絶対パス・スキーム付き URL を拒否する", () => {
+    expect(resolveRelativeImage("sample.md", "../secret.png")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "../../secret.png")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "%2e%2e/%2e%2e/secret.png")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "/etc/passwd")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "C:\\Windows\\win.ini")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "file:///C:/a.png")).toBeNull();
+    expect(resolveRelativeImage("sub/doc.md", "data:text/html,<svg/>")).toBeNull();
+  });
+
+  it("Markdown 内のフォルダ外画像は img を生成せず、テキスト長にも影響しない", () => {
+    const { el, getText } = renderMarkdown("前 ![外](../secret.png) 後", "sample.md");
+    expect(el.querySelector("img")).toBeNull();
+    expect(el.querySelector(".remote-img")?.getAttribute("data-label")).toContain("フォルダ外の画像");
+    expect(getText()).toBe("前  後");
   });
 });

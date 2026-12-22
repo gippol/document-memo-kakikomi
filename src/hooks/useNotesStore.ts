@@ -1,5 +1,4 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { api, errMsg, NOTES_CONFLICT } from "../lib/api";
 import { emptyNotesFile, NOTES_SUFFIX, parseNotesFile, serializeNotesFile, type NotesFile } from "../lib/notesFile";
 
@@ -46,6 +45,8 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
   const notesRef = useRef<NotesFile | null>(null);
   const notesErrorRef = useRef<string | null>(null);
   const notesLoadingRef = useRef(false);
+  const saveErrorRef = useRef<string | null>(null);
+  const conflictNoticeRef = useRef<string | null>(null);
   /** 資料ごとに、ディスク上にあるはずのノートファイルの内容（最後に読んだ／書いたもの。null はファイルが無い） */
   const lastWritten = useRef(new Map<string, string | null>());
   const pendingSave = useRef<PendingSave | null>(null);
@@ -67,12 +68,22 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
     setNotesLoading(loading);
   }, []);
 
+  const setSaveErrorState = useCallback((err: string | null) => {
+    saveErrorRef.current = err;
+    setSaveError(err);
+  }, []);
+
+  const setConflictNoticeState = useCallback((msg: string | null) => {
+    conflictNoticeRef.current = msg;
+    setConflictNotice(msg);
+  }, []);
+
   // ---------- 読み込み ----------
 
   const applyLoaded = useCallback(
     (r: string, path: string, json: string | null) => {
       lastWritten.current.set(fileKey(r, path), json);
-      setSaveError(null);
+      setSaveErrorState(null);
       if (json === null) {
         notesRef.current = null;
         setNotesFile(null);
@@ -94,7 +105,7 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
         setSaveState("error");
       }
     },
-    [setErrorState],
+    [setErrorState, setSaveErrorState],
   );
 
   const loadNotes = useCallback(
@@ -111,13 +122,13 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
         notesRef.current = null;
         setNotesFile(null);
         setErrorState(`${path}${NOTES_SUFFIX} を読み込めません: ${errMsg(e)}（上書き防止のため編集をロックしています）`);
-        setSaveError(null);
+        setSaveErrorState(null);
         setSaveState("error");
       } finally {
         if (seq === loadSeq.current) setLoadingState(false);
       }
     },
-    [applyLoaded, rootRef, pathRef, setErrorState, setLoadingState],
+    [applyLoaded, rootRef, pathRef, setErrorState, setLoadingState, setSaveErrorState],
   );
 
   /** フォルダを開き直したとき・別資料へ切り替える前に、開いている資料のノート状態を戻す */
@@ -129,13 +140,13 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
       setErrorState(null);
       setLoadingState(false);
       setSaveState("none");
-      setSaveError(null);
+      setSaveErrorState(null);
       if (clearFolder) {
         lastWritten.current.clear();
-        setConflictNotice(null);
+        setConflictNoticeState(null);
       }
     },
-    [setErrorState, setLoadingState],
+    [setErrorState, setLoadingState, setSaveErrorState, setConflictNoticeState],
   );
 
   /** ノートファイルが外部で変更された通知を受けたとき。自分の書き込み・未保存の編集があるときは読み込み直さない */
@@ -184,19 +195,19 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
         // 退避できなかった編集は画面上に残す（読み込み直さない）
         if (isCurrent()) {
           setSaveState("error");
-          setSaveError(`ノートファイルが外部で変更されていたため保存を中止しましたが、編集の退避にも失敗しました: ${errMsg(e)}`);
+          setSaveErrorState(`ノートファイルが外部で変更されていたため保存を中止しましたが、編集の退避にも失敗しました: ${errMsg(e)}`);
         }
         return;
       }
-      setConflictNotice(
+      setConflictNoticeState(
         `${p.path}${NOTES_SUFFIX} が外部で変更されていたため上書きしませんでした。こちらの編集は ${backup} に退避し、外部の内容を読み込み直しました`,
       );
       if (isCurrent()) {
-        setSaveError(null);
+        setSaveErrorState(null);
         await loadNotes(p.root, p.path);
       }
     },
-    [loadNotes, rootRef, pathRef],
+    [loadNotes, rootRef, pathRef, setSaveErrorState, setConflictNoticeState],
   );
 
   const writeNow = useCallback(
@@ -215,7 +226,7 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
             await api.writeNotes(p.root, p.path, p.json, expected);
             if (isCurrent()) {
               setSaveState(pendingSave.current ? "pending" : "saved");
-              setSaveError(null);
+              setSaveErrorState(null);
             }
             onWrittenRef.current(p.path);
           } catch (e) {
@@ -226,7 +237,7 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
             }
             if (isCurrent()) {
               setSaveState("error");
-              setSaveError(errMsg(e));
+              setSaveErrorState(errMsg(e));
             }
           }
         })
@@ -236,7 +247,7 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
       writeQueue.current = job;
       return job;
     },
-    [resolveConflict, rootRef, pathRef],
+    [resolveConflict, rootRef, pathRef, setSaveErrorState],
   );
 
   /** 未保存の編集と実行中の書き込みをすべて完了させる */
@@ -285,16 +296,6 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
     [commitNotes, pathRef],
   );
 
-  // ウィンドウを閉じる前に未保存分を書き出す
-  useEffect(() => {
-    const un = getCurrentWindow().onCloseRequested(async () => {
-      await flushSave();
-    });
-    return () => {
-      void un.then((f) => f());
-    };
-  }, [flushSave]);
-
   return {
     notesFile,
     notesRef,
@@ -304,8 +305,10 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
     notesLoadingRef,
     saveState,
     saveError,
+    saveErrorRef,
     conflictNotice,
-    dismissConflict: () => setConflictNotice(null),
+    conflictNoticeRef,
+    dismissConflict: () => setConflictNoticeState(null),
     loadNotes,
     reset,
     onExternalChange,

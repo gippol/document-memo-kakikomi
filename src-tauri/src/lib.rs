@@ -653,8 +653,8 @@ async fn pick_folder(app: AppHandle, window: tauri::Window) -> Result<Option<Str
 /// 資料フォルダを開く。以降のコマンドはこのフォルダに対してのみ動く。
 /// - 開けるのは `pick_folder` で利用者が選んだことのあるフォルダだけ
 /// - フォルダを監視し、変更されたファイルの相対パスを `fs-changed` イベントで通知する
-/// - 資料内の相対画像を表示できるよう asset プロトコルでこのフォルダを公開する
-///   （tauri.conf.json の scope は空。開いていないフォルダのファイルは表示できない）
+/// - 資料内の相対画像はカスタムプロトコル `docasset` で、いま開いているフォルダ内のみ配信する
+///   （フォルダを切り替えると前のフォルダの画像は即座に配信対象外になる）
 #[tauri::command]
 fn open_folder(app: AppHandle, state: State<FolderState>, root: String) -> Result<(), String> {
     if !read_allowed_folders(&allowed_folders_path(&app)?).contains(&root) {
@@ -665,9 +665,6 @@ fn open_folder(app: AppHandle, state: State<FolderState>, root: String) -> Resul
         return Err(format!("フォルダが見つかりません: {root}"));
     }
     let canon = fs::canonicalize(&root_path).map_err(|e| format!("フォルダを開けません: {e}"))?;
-    app.asset_protocol_scope()
-        .allow_directory(&root_path, true)
-        .map_err(|e| format!("フォルダを公開できません: {e}"))?;
     let watch_root = root_path.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else { return };
@@ -841,12 +838,136 @@ async fn pdf_cache_put(app: AppHandle, request: tauri::ipc::Request<'_>) -> Resu
         .map_err(|e| e.to_string())?
 }
 
+// ---------- 資料内画像のカスタムプロトコル (docasset) ----------
+
+/// `docasset` プロトコルで配信する 1 画像の上限（64 MB）
+const DOC_ASSET_MAX_FILE: u64 = 64 * 1024 * 1024;
+
+/// URL パスのパーセントエンコードを UTF-8 文字列へ戻す（不正なエスケープや非 UTF-8 は拒否）
+fn decode_percent(input: &str) -> Result<String, &'static str> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("不正な URL エンコードです");
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16).ok_or("不正な URL エンコードです")?;
+            let lo = (bytes[i + 2] as char).to_digit(16).ok_or("不正な URL エンコードです")?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "UTF-8 ではないパスです")
+}
+
+/// `docasset` プロトコルで配信を許可する画像拡張子と MIME タイプ
+fn doc_asset_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// いま開いている資料フォルダ配下の画像だけを読む。
+/// - フォルダ外への参照（`..`・絶対パス・シンボリックリンク経由）と非画像ファイルは 403
+/// - シンボリックリンク先の拡張子も含めて画像ファイルのみ許可する
+/// - 存在しない画像は 404
+fn read_doc_asset(root: &Path, canon: &Path, uri_path: &str) -> Result<(Vec<u8>, &'static str), (u16, &'static str)> {
+    let raw = uri_path.strip_prefix('/').unwrap_or(uri_path);
+    let rel = decode_percent(raw).map_err(|_| (400, "invalid path"))?;
+    if rel.is_empty() || rel.contains('\\') {
+        return Err((403, "forbidden"));
+    }
+    let path = match resolve_existing(root, canon, &rel) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Err((404, "not found")),
+        Err(_) => return Err((403, "forbidden")),
+    };
+    // シンボリックリンクの場合はリンク先の実体パスでフォルダ内・拡張子を検証する
+    let real = fs::canonicalize(&path).map_err(|_| (403, "forbidden"))?;
+    if !real.starts_with(canon) {
+        return Err((403, "forbidden"));
+    }
+    let Some(mime) = doc_asset_mime(&real) else {
+        return Err((403, "unsupported asset"));
+    };
+    let meta = fs::metadata(&real).map_err(|_| (500, "read error"))?;
+    if !meta.is_file() || meta.len() > DOC_ASSET_MAX_FILE {
+        return Err((403, "forbidden"));
+    }
+    let bytes = fs::read(&real).map_err(|_| (500, "read error"))?;
+    Ok((bytes, mime))
+}
+
+fn doc_asset_error_response(status: u16, msg: &str) -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(msg.as_bytes().to_vec())
+        .unwrap()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(FolderState::default())
+        .register_asynchronous_uri_scheme_protocol("docasset", |ctx, request, responder| {
+            if request.method() != tauri::http::Method::GET {
+                responder.respond(doc_asset_error_response(405, "method not allowed"));
+                return;
+            }
+            let current = ctx
+                .app_handle()
+                .state::<FolderState>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|f| (PathBuf::from(&f.root), f.canon.clone())));
+            let Some((root_path, canon)) = current else {
+                responder.respond(doc_asset_error_response(403, "folder not open"));
+                return;
+            };
+            let uri_path = request.uri().path().to_string();
+            tauri::async_runtime::spawn(async move {
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    read_doc_asset(&root_path, &canon, &uri_path)
+                })
+                .await;
+                let resp = match result {
+                    Ok(Ok((bytes, mime))) => {
+                        let mut b = tauri::http::Response::builder()
+                            .status(200)
+                            .header("Content-Type", mime)
+                            .header("Cache-Control", "no-store")
+                            .header("X-Content-Type-Options", "nosniff");
+                        if mime == "image/svg+xml" {
+                            b = b.header("Content-Security-Policy", "default-src 'none'; sandbox");
+                        }
+                        b.body(bytes).unwrap()
+                    }
+                    Ok(Err((status, msg))) => doc_asset_error_response(status, msg),
+                    Err(_) => doc_asset_error_response(500, "internal error"),
+                };
+                responder.respond(resp);
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             list_documents,
             list_all_notes,
@@ -1150,5 +1271,39 @@ mod tests {
         assert!(!base.join(&old).exists());
         assert!(base.join(&new).exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn decode_percent_decodes_utf8_and_rejects_broken() {
+        assert_eq!(decode_percent("sub%2F%E5%9B%B31.png").unwrap(), "sub/図1.png");
+        assert!(decode_percent("a%2").is_err());
+        assert!(decode_percent("a%ZZ").is_err());
+        assert!(decode_percent("%FF").is_err());
+    }
+
+    #[test]
+    fn read_doc_asset_serves_only_images_inside_current_folder() {
+        let dir_a = temp_dir("asset-a");
+        let dir_b = temp_dir("asset-b");
+        let canon_a = fs::canonicalize(&dir_a).unwrap();
+        let canon_b = fs::canonicalize(&dir_b).unwrap();
+        fs::write(dir_a.join("sub/pic.png"), b"PNG").unwrap();
+        fs::write(dir_a.join("secret.md"), b"secret").unwrap();
+        fs::write(dir_b.join("other.png"), b"OTHER").unwrap();
+
+        // いま開いているフォルダ A の画像は読める
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/sub%2Fpic.png").unwrap(), (b"PNG".to_vec(), "image/png"));
+        // 非画像ファイル・バックスラッシュ・フォルダ外参照は 403、存在しない画像は 404
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/secret.md").unwrap_err().0, 403);
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/sub%5Cpic.png").unwrap_err().0, 403);
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/..%2Fasset-b%2Fother.png").unwrap_err().0, 403);
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/").unwrap_err().0, 403);
+        assert_eq!(read_doc_asset(&dir_a, &canon_a, "/missing.png").unwrap_err().0, 404);
+        // フォルダを B に切り替えると、A の画像は配信対象外になる
+        assert_eq!(read_doc_asset(&dir_b, &canon_b, "/sub%2Fpic.png").unwrap_err().0, 404);
+        assert_eq!(read_doc_asset(&dir_b, &canon_b, "/other.png").unwrap(), (b"OTHER".to_vec(), "image/png"));
+
+        let _ = fs::remove_dir_all(&dir_a);
+        let _ = fs::remove_dir_all(&dir_b);
     }
 }

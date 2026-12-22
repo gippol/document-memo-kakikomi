@@ -3,6 +3,7 @@ import { AppFooter, type DocSelection } from "./components/AppFooter";
 import { AppHeader } from "./components/AppHeader";
 import { AuthorSetting } from "./components/AuthorSetting";
 import { Banners } from "./components/Banners";
+import { CloseConfirmDialog } from "./components/CloseConfirmDialog";
 import { FileTree } from "./components/FileTree";
 import { FolderBoard, type BoardTab, type PickSupersede } from "./components/FolderBoard";
 import { ReviewDialog } from "./components/ReviewDialog";
@@ -13,6 +14,7 @@ import { SheetViewer, type SheetViewerHandle } from "./components/SheetViewer";
 import { Viewer, type ViewerHandle } from "./components/Viewer";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useAuthor } from "./hooks/useAuthor";
+import { useCloseGuard } from "./hooks/useCloseGuard";
 import { noteLabel, useDeleteUndo } from "./hooks/useDeleteUndo";
 import { useDueNotice } from "./hooks/useDueNotice";
 import { useFolderNotes } from "./hooks/useFolderNotes";
@@ -40,6 +42,10 @@ type Draft = DocSelection | { kind: "place"; quote: ""; places: PlaceOption[] };
 export default function App() {
   const [selection, setSelection] = useState<DocSelection | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const editingNotesRef = useRef(0);
+  const onNoteEditingChange = useCallback((editing: boolean) => {
+    editingNotesRef.current = Math.max(0, editingNotesRef.current + (editing ? 1 : -1));
+  }, []);
   const [exportMode, setExportMode] = useState<ExportMode | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const [boardTab, setBoardTab] = useState<BoardTab>("tasks");
@@ -85,7 +91,31 @@ export default function App() {
       undo.dismissToast();
     },
   });
-  const { notesFile, notesRef, notesError, notesErrorRef, notesLoading, notesLoadingRef, saveState, saveError, conflictNotice, updateNotes } = notes;
+  const {
+    notesFile,
+    notesRef,
+    notesError,
+    notesErrorRef,
+    notesLoading,
+    notesLoadingRef,
+    saveState,
+    saveError,
+    saveErrorRef,
+    conflictNotice,
+    conflictNoticeRef,
+    flushSave,
+    updateNotes,
+  } = notes;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const closeGuard = useCloseGuard({
+    flushSave,
+    getState: () => ({
+      hasUnsavedDraft: draftRef.current !== null || editingNotesRef.current > 0,
+      saveError: saveErrorRef.current,
+      conflictNotice: conflictNoticeRef.current,
+    }),
+  });
   const { author, setting: authorSetting, gitName, setSetting: setAuthorSetting } = useAuthor(root);
   const supersedeNote = supersedeFor ? notesFile?.notes.find((n) => n.id === supersedeFor) : undefined;
   useEffect(() => {
@@ -322,7 +352,7 @@ export default function App() {
     );
 
   useShortcuts({
-    enabled: !exportMode && !boardOpen && !reviewOpen && !pick,
+    enabled: !exportMode && !boardOpen && !reviewOpen && !pick && !closeGuard.pendingReasons,
     canUndo: undo.canUndo,
     onUndo: undo.undo,
     onAddNote: startDraft,
@@ -331,9 +361,20 @@ export default function App() {
 
   // ---------- 描画 ----------
 
-  if (!root) return <WelcomeScreen error={error} onPickFolder={pickFolder} />;
-
-  const docAbsPath = currentPath ? `${root.replace(/[\\/]+$/, "")}/${currentPath}` : "";
+  if (!root) {
+    return (
+      <>
+        <WelcomeScreen error={error} onPickFolder={pickFolder} />
+        {closeGuard.pendingReasons && (
+          <CloseConfirmDialog
+            reasons={closeGuard.pendingReasons}
+            onCancel={closeGuard.cancelClose}
+            onConfirm={() => void closeGuard.confirmClose()}
+          />
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -401,7 +442,7 @@ export default function App() {
                 key={currentPath}
                 ref={viewerRef}
                 doc={doc}
-                docAbsPath={docAbsPath}
+                docPath={currentPath}
                 highlights={highlights}
                 activeId={activeId}
                 pending={draft?.kind === "text" ? draft : null}
@@ -473,6 +514,7 @@ export default function App() {
                 isHidden={sheet.isHidden}
                 isSheetCovered={sheet.isCovered}
                 onToggleSheet={sheet.toggle}
+                onEditingChange={onNoteEditingChange}
               />
             )}
           </aside>
@@ -529,6 +571,14 @@ export default function App() {
           session={list.session}
           mode={exportMode}
           onClose={() => setExportMode(null)}
+        />
+      )}
+
+      {closeGuard.pendingReasons && (
+        <CloseConfirmDialog
+          reasons={closeGuard.pendingReasons}
+          onCancel={closeGuard.cancelClose}
+          onConfirm={() => void closeGuard.confirmClose()}
         />
       )}
     </div>

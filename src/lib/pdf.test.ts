@@ -8,6 +8,7 @@ import {
   normalizePdfText,
   pagesToHtml,
   parseTextCache,
+  sanitizePdfHtml,
   structHeadingNodes,
   textWarnings,
   type PdfCache,
@@ -143,6 +144,50 @@ describe("parseTextCache", () => {
   it("保存した文字の層を読み戻す", () => {
     const parts = { html: "<section></section>", text: "あ", warnings: ["w"], pageCount: 1 };
     expect(parseTextCache(enc(parts))).toEqual(parts);
+  });
+
+  it("キャッシュ HTML に危険な要素・属性が混入していても無害化する", () => {
+    const dirty =
+      '<section class="pdf-page" data-page="1" style="--page-w:595;--page-h:842" onclick="alert(1)">' +
+      '<img class="pdf-img" src="https://evil.example/track.png" onerror="alert(2)" alt="" draggable="false">' +
+      '<div class="textLayer" style="--min-font-size:10px">' +
+      '<h2 class="markedContent pdf-heading" data-title="第1章"><span dir="ltr" role="presentation" style="left:10%;--font-height:12px">見出し</span></h2>' +
+      '<script>alert(3)</script><iframe src="https://evil.example"></iframe><a href="javascript:alert(4)">link</a>' +
+      "</div></section>";
+    const parsed = parseTextCache(enc({ html: dirty, text: "見出し", warnings: [], pageCount: 1 }))!;
+    const root = document.createElement("div");
+    root.innerHTML = parsed.html;
+    const sec = root.querySelector<HTMLElement>("section.pdf-page")!;
+    expect(sec.dataset.page).toBe("1");
+    expect(sec.style.getPropertyValue("--page-w")).toBe("595");
+    expect(sec.hasAttribute("onclick")).toBe(false);
+    const img = root.querySelector("img.pdf-img")!;
+    expect(img.hasAttribute("src")).toBe(false);
+    expect(img.hasAttribute("onerror")).toBe(false);
+    const h2 = root.querySelector<HTMLElement>("h2.pdf-heading")!;
+    expect(h2.dataset.title).toBe("第1章");
+    expect(h2.querySelector("span")?.style.getPropertyValue("--font-height")).toBe("12px");
+    expect(root.querySelector("script, iframe, a")).toBeNull();
+  });
+
+  it("sanitizePdfHtml は不要な data 属性・イベント属性・危険なインライン CSS を落とす", () => {
+    const clean = sanitizePdfHtml(
+      '<span data-page="1" data-title="t" data-evil="x" aria-hidden="true" onmouseover="x" ' +
+        'style="left:10%;--font-height:12px;position:fixed;background:url(https://evil.example/a.png);--rotate:url(x)">a</span>',
+    );
+    const root = document.createElement("div");
+    root.innerHTML = clean;
+    const span = root.querySelector<HTMLElement>("span")!;
+    expect(span.getAttribute("data-page")).toBe("1");
+    expect(span.getAttribute("data-title")).toBe("t");
+    expect(span.getAttribute("aria-hidden")).toBe("true");
+    expect(span.hasAttribute("data-evil")).toBe(false);
+    expect(span.hasAttribute("onmouseover")).toBe(false);
+    expect(span.style.left).toBe("10%");
+    expect(span.style.getPropertyValue("--font-height")).toBe("12px");
+    expect(span.style.position).toBe("");
+    expect(span.style.background).toBe("");
+    expect(span.style.getPropertyValue("--rotate")).toBe("");
   });
 
   it("無い・壊れている・形が違うときは null", () => {

@@ -2,8 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CloseConfirmDialog } from "../components/CloseConfirmDialog";
 import type { NoteView } from "../components/NotesPanel";
 import type { Note, NotesFile } from "../lib/notesFile";
+import { closeReasons, useCloseGuard, type CloseCheckState, type CloseWindowAdapter } from "./useCloseGuard";
 import { useDeleteUndo } from "./useDeleteUndo";
 import { useNoteList } from "./useNoteList";
 import { useRedSheet } from "./useRedSheet";
@@ -229,5 +231,94 @@ describe("useRedSheet", () => {
     expect(out.current!.revealedCount).toBe(0);
     expect(out.current!.mode).toBe("all");
   });
+});
 
+describe("useCloseGuard", () => {
+  function fakeWindow() {
+    let handler: ((e: { preventDefault(): void }) => void | Promise<void>) | null = null;
+    const destroy = vi.fn(async () => {});
+    const unlisten = vi.fn();
+    const adapter: CloseWindowAdapter = {
+      onCloseRequested: async (h) => {
+        handler = h;
+        return unlisten;
+      },
+      destroy,
+    };
+    const triggerClose = async () => {
+      const preventDefault = vi.fn();
+      await act(async () => {
+        await handler?.({ preventDefault });
+      });
+      return preventDefault;
+    };
+    return { adapter, destroy, unlisten, triggerClose };
+  }
+
+  it("問題が無ければ flushSave だけ実行してそのまま閉じる", async () => {
+    const win = fakeWindow();
+    const flushSave = vi.fn(async () => {});
+    const get = mount(() =>
+      useCloseGuard({
+        flushSave,
+        getState: () => ({ hasUnsavedDraft: false, saveError: null, conflictNotice: null }),
+        windowAdapter: win.adapter,
+      }),
+    );
+
+    const preventDefault = await win.triggerClose();
+    expect(flushSave).toHaveBeenCalledTimes(1);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(get().pendingReasons).toBeNull();
+  });
+
+  it("書きかけ・保存失敗・競合があるときは終了を止めて理由を返し、confirmClose で閉じる", async () => {
+    const win = fakeWindow();
+    const state: CloseCheckState = { hasUnsavedDraft: true, saveError: null, conflictNotice: null };
+    const flushSave = vi.fn(async () => {
+      // flushSave 中に保存エラーと競合が発生するケースも拾える
+      state.saveError = "disk full";
+      state.conflictNotice = "退避しました";
+    });
+    const get = mount(() => useCloseGuard({ flushSave, getState: () => state, windowAdapter: win.adapter }));
+
+    const preventDefault = await win.triggerClose();
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(get().pendingReasons).toHaveLength(3);
+    expect(closeReasons(state)[0]).toContain("disk full");
+
+    // ダイアログ表示中に再度閉じるを押しても preventDefault される
+    const secondPrevent = await win.triggerClose();
+    expect(secondPrevent).toHaveBeenCalledTimes(1);
+    expect(flushSave).toHaveBeenCalledTimes(1);
+
+    act(() => get().cancelClose());
+    expect(get().pendingReasons).toBeNull();
+
+    await win.triggerClose();
+    await act(async () => {
+      await get().confirmClose();
+    });
+    expect(win.destroy).toHaveBeenCalledTimes(1);
+    expect(get().pendingReasons).toBeNull();
+  });
+
+  it("CloseConfirmDialog の Esc は背面モーダルの keydown リスナーへ伝播しない", () => {
+    const behindEsc = vi.fn();
+    window.addEventListener("keydown", behindEsc);
+    const onCancel = vi.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(<CloseConfirmDialog reasons={["書きかけ"]} onCancel={onCancel} onConfirm={() => {}} />));
+    try {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(behindEsc).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", behindEsc);
+    }
+  });
 });

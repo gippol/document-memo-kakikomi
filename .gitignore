@@ -33,3 +33,6 @@ samples/**/*.notes.conflict-*.json
 
 src-tauri/icons/android/
 src-tauri/icons/ios/
+
+# gitに入れたくない覚書など
+.ignore

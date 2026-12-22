@@ -105,6 +105,8 @@ interface Props {
   isHidden(note: Note): boolean;
   isSheetCovered(note: Note): boolean;
   onToggleSheet(note: Note): void;
+  /** 既存ノートの編集欄を開いている件数が変わったとき（終了確認に使う） */
+  onEditingChange?(editing: boolean): void;
 }
 
 const STATUS_TAG: Record<AnchorStatus, { label: string; title: string } | null> = {
@@ -462,11 +464,19 @@ function NoteCard(props: {
   hidden: boolean;
   sheetCovered: boolean;
   onToggleSheet(): void;
+  onEditingChange?(editing: boolean): void;
 }) {
-  const { view, active } = props;
+  const { view, active, onEditingChange } = props;
   const { note } = view;
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const onEditingRef = useRef(onEditingChange);
+  onEditingRef.current = onEditingChange;
+  useEffect(() => {
+    if (!editing) return;
+    onEditingRef.current?.(true);
+    return () => onEditingRef.current?.(false);
+  }, [editing]);
   const tag = STATUS_TAG[view.status];
   const kind = note.kind ?? "memo";
   const canClickJump = !editing && !confirmDelete && !!view.target;
@@ -767,6 +777,7 @@ export function NotesPanel(props: Props) {
               hidden={props.isHidden(v.note)}
               sheetCovered={props.isSheetCovered(v.note)}
               onToggleSheet={() => props.onToggleSheet(v.note)}
+              onEditingChange={props.onEditingChange}
             />
           </Fragment>
         ))}
