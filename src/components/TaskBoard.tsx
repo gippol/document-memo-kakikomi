@@ -19,7 +19,7 @@ import {
 } from "../lib/board";
 import { DONE_LABEL, dueLabel, formatDate, KIND_LABEL, levelOf, levelText } from "../lib/noteMeta";
 import { boardCsv, exportFileName, issueMarkdown, issueTitle } from "../lib/taskExport";
-import { BoardFooter, BoardRow, firstLine, SourceCell } from "./BoardParts";
+import { BoardFooter, BoardRow, NoteLineText, SourceCell } from "./BoardParts";
 import { KIND_STYLE, KindDot, PRIORITY_STYLE } from "./NotesPanel";
 
 interface Props {
@@ -198,7 +198,10 @@ export function TaskBoard({ root, data, today, onJump, onSetDone }: Props) {
             lastDone && (
               <>
                 <span className="min-w-0 flex-1 truncate">
-                  {DONE_LABEL[lastDone.kind]}にしました: <span className="text-bright">{firstLine(itemText(lastDone))}</span>
+                  {DONE_LABEL[lastDone.kind]}にしました:{" "}
+                  <span className="text-bright">
+                    <NoteLineText item={lastDone} />
+                  </span>
                   <span className="text-dim"> （{lastDone.docPath}）</span>
                 </span>
                 <button onClick={() => void setDone(lastDone, false)} disabled={busy !== null} className="btn shrink-0">
@@ -277,7 +280,9 @@ function TaskRow({
       <span className={`w-[2ch] shrink-0 ${level ? PRIORITY_STYLE[levelOf(n)!] : ""}`} title={level ? `${level.name}: ${level.value}` : undefined}>
         {level?.value ?? ""}
       </span>
-      <span className="min-w-0 flex-1 truncate text-bright">{firstLine(itemText(item))}</span>
+      <span className="min-w-0 flex-1 truncate text-bright" title={itemText(item)}>
+        <NoteLineText item={item} />
+      </span>
       <span className={`shrink-0 ${unassigned ? "bg-warn px-1 text-bg" : n.assignee ? "text-fg" : "text-dim"}`}>
         {n.assignee ? `@${n.assignee}` : unassigned ? "担当なし" : "@--"}
       </span>

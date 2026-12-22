@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg, NOTES_CONFLICT } from "../lib/api";
 import { collectBoard, collectFolderNotes, setNoteDone, type BoardItem, type FolderNote, type NotesFileEntry } from "../lib/board";
 import { collectDecisions } from "../lib/ledger";
+import { collectAllNotes } from "../lib/noteSearch";
 import { NOTES_SUFFIX, parseNotesFile, serializeNotesFile, type NotesFile } from "../lib/notesFile";
 import { isCard, setNoteReview, type Review } from "../lib/review";
 
@@ -62,6 +63,7 @@ export function useFolderNotes(root: string | null, open: boolean, currentPath: 
   const current = useMemo(() => (currentPath && notesFile ? { path: currentPath, file: notesFile } : null), [currentPath, notesFile]);
   const board = useMemo(() => (entries ? collectBoard(entries, current) : null), [entries, current]);
   const decisions = useMemo(() => (entries ? collectDecisions(entries, current) : null), [entries, current]);
+  const allNotes = useMemo(() => (entries ? collectAllNotes(entries, current) : null), [entries, current]);
   const cards = useMemo(() => (entries ? collectFolderNotes(entries, current, (i) => (isCard(i.note) ? i : null)) : null), [entries, current]);
 
   /**
@@ -101,5 +103,5 @@ export function useFolderNotes(root: string | null, open: boolean, currentPath: 
     [updateInFile],
   );
 
-  return { board, decisions, cards, error, reload, setDoneInFile, setReviewInFile };
+  return { board, decisions, allNotes, cards, error, reload, setDoneInFile, setReviewInFile };
 }

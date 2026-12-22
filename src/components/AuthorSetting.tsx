@@ -21,7 +21,7 @@ export function AuthorSetting(props: {
       setEditing(false);
     };
     return (
-      <span className="flex shrink-0 items-center gap-1">
+      <span className="flex flex-wrap items-center gap-1">
         <span className="text-dim">名前</span>
         <input
           autoFocus
@@ -37,15 +37,15 @@ export function AuthorSetting(props: {
           aria-label="ノートに記録する名前"
           className="w-[16ch] border border-dim bg-bg px-1 text-bright caret-bright outline-none placeholder:text-dim focus:border-fg"
         />
-        <button className="btn" onClick={() => done(value)}>
+        <button type="button" className="btn" onClick={() => done(value)}>
           決定
         </button>
         {gitName && (
-          <button className="btn" title={`git の user.name（${gitName}）を使う`} onClick={() => done(null)}>
+          <button type="button" className="btn" title={`git の user.name（${gitName}）を使う`} onClick={() => done(null)}>
             git の名前
           </button>
         )}
-        <button className="btn" onClick={() => setEditing(false)}>
+        <button type="button" className="btn" onClick={() => setEditing(false)}>
           やめる
         </button>
       </span>
@@ -55,6 +55,7 @@ export function AuthorSetting(props: {
   const source = setting === null ? (gitName ? "git の user.name" : "未設定") : setting === "" ? "記録しない" : "この PC で設定";
   return (
     <button
+      type="button"
       className={`btn shrink-0 ${author ? "" : "text-dim"}`}
       title={`ノートに記録する名前（書いた人・完了にした人）: ${author ?? "なし"}（${source}）。押すと変えられます`}
       onClick={() => {

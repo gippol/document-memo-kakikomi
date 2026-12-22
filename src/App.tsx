@@ -11,6 +11,7 @@ import { type ExportMode, MinutesDialog } from "./components/MinutesDialog";
 import { NotesPanel, type NoteTarget, type NoteView } from "./components/NotesPanel";
 import { OrphanNotes } from "./components/OrphanNotes";
 import { SheetViewer, type SheetViewerHandle } from "./components/SheetViewer";
+import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog";
 import { Viewer, type ViewerHandle } from "./components/Viewer";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useAuthor } from "./hooks/useAuthor";
@@ -50,10 +51,11 @@ export default function App() {
   const [boardOpen, setBoardOpen] = useState(false);
   const [boardTab, setBoardTab] = useState<BoardTab>("tasks");
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   /** 置き換え元を選んでいる決定（開いている資料のノート ID） */
   const [supersedeFor, setSupersedeFor] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(true);
-  const { layout, toggleLayout, paneSize, splitRef, startResize } = usePaneLayout();
+  const { layout, toggleLayout, paneSize, treeWidth, splitRef, startResize, startTreeResize } = usePaneLayout();
   const viewerPrefs = useViewerPrefs();
 
   const viewerRef = useRef<ViewerHandle>(null);
@@ -354,12 +356,21 @@ export default function App() {
         : null,
     );
 
+  const openSearch = useCallback(() => {
+    setBoardTab("search");
+    setBoardOpen(true);
+  }, []);
+
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+
   useShortcuts({
-    enabled: !exportMode && !boardOpen && !reviewOpen && !pick && !closeGuard.pendingReasons,
+    enabled: Boolean(root) && !exportMode && !boardOpen && !reviewOpen && !helpOpen && !pick && !closeGuard.pendingReasons,
     canUndo: undo.canUndo,
     onUndo: undo.undo,
     onAddNote: startDraft,
     onAddPlace: startPlaceDraft,
+    onOpenSearch: openSearch,
+    onOpenHelp: openHelp,
   });
 
   // ---------- 描画 ----------
@@ -398,8 +409,13 @@ export default function App() {
         onPickFolder={pickFolder}
         onOpenFolder={(r) => void openFolder(r)}
         onRemoveRecent={(r) => void removeRecentFolder(r)}
-        onOpenBoard={() => setBoardOpen(true)}
+        onOpenBoard={() => {
+          if (boardTab === "search") setBoardTab("tasks");
+          setBoardOpen(true);
+        }}
+        onOpenSearch={openSearch}
         onOpenReview={() => setReviewOpen(true)}
+        onOpenHelp={openHelp}
         author={<AuthorSetting author={author} setting={authorSetting} gitName={gitName} onChange={setAuthorSetting} />}
         saveState={saveState}
         saveError={saveError}
@@ -427,10 +443,23 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1">
         {treeOpen && (
-          <aside className="w-60 shrink-0 overflow-auto border-r border-line">
-            <FileTree docs={docs} current={currentPath} onOpen={(p) => void openDoc(p)} />
-            <OrphanNotes orphans={orphans} docs={docs} onRelink={relinkNotes} />
-          </aside>
+          <>
+            <aside
+              className="min-h-0 shrink-0 overflow-auto"
+              style={{ width: treeWidth, maxWidth: `calc(100% - ${layout === "side" ? PANE_MIN * 2 : PANE_MIN}px)` }}
+            >
+              <FileTree key={root} docs={docs} current={currentPath} onOpen={(p) => void openDoc(p)} />
+              <OrphanNotes orphans={orphans} docs={docs} onRelink={relinkNotes} />
+            </aside>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="ファイル一覧の幅を調整"
+              title="ドラッグでファイル一覧の幅を変更"
+              onPointerDown={startTreeResize}
+              className="pane-resizer pane-resizer-v"
+            />
+          </>
         )}
 
         <div ref={splitRef} className={`flex min-h-0 min-w-0 flex-1 ${layout === "side" ? "flex-row" : "flex-col"}`}>
@@ -472,9 +501,10 @@ export default function App() {
           <div
             role="separator"
             aria-orientation={layout === "side" ? "vertical" : "horizontal"}
+            aria-label="ノート欄のサイズを調整"
             title="ドラッグでサイズ変更"
             onPointerDown={startResize}
-            className={`shrink-0 bg-line hover:bg-accent ${layout === "side" ? "w-1 cursor-col-resize" : "h-1 cursor-row-resize"}`}
+            className={`pane-resizer ${layout === "side" ? "pane-resizer-v" : "pane-resizer-h"}`}
           />
 
           <aside
@@ -542,6 +572,7 @@ export default function App() {
           onTab={() => {}}
           board={folderNotes.board}
           decisions={folderNotes.decisions}
+          allNotes={folderNotes.allNotes}
           error={folderNotes.error}
           onJump={(i) => void jumpFromBoard(i)}
           onSetDone={setDoneFromBoard}
@@ -568,12 +599,15 @@ export default function App() {
           onTab={setBoardTab}
           board={folderNotes.board}
           decisions={folderNotes.decisions}
+          allNotes={folderNotes.allNotes}
           error={folderNotes.error}
           onJump={(i) => void jumpFromBoard(i)}
           onSetDone={setDoneFromBoard}
           onClose={() => setBoardOpen(false)}
         />
       )}
+
+      {helpOpen && <ShortcutHelpDialog onClose={() => setHelpOpen(false)} />}
 
       {exportMode && currentPath && (
         <MinutesDialog

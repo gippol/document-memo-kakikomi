@@ -93,6 +93,55 @@ body {
   cursor: default;
 }
 
+/* キーボード操作時のフォーカス表示（コンソール風のアクセント枠） */
+.btn:focus-visible,
+button:focus-visible,
+a:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.btn.on:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* ペイン境界のリサイズハンドル（見た目は 1px の線のまま、左右/上下に当たり判定を広げる） */
+.pane-resizer {
+  position: relative;
+  flex-shrink: 0;
+  background: var(--color-line);
+}
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  z-index: 10;
+}
+.pane-resizer-v {
+  width: 1px;
+  cursor: col-resize;
+}
+.pane-resizer-v::after {
+  inset: 0 -4px;
+}
+.pane-resizer-h {
+  height: 1px;
+  cursor: row-resize;
+}
+.pane-resizer-h::after {
+  inset: -4px 0;
+}
+.pane-resizer:hover,
+.pane-resizer:active {
+  background: var(--color-accent);
+}
+
 /*
  * ノートのハイライト（CSS Custom Highlight API。資料の DOM は書き換えない）。
  * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰・暗記 朱

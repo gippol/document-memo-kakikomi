@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
+import { useModalDialog } from "../hooks/useModalDialog";
 import { BOARD_KIND_NAME, type BoardData, type BoardItem, type FolderNote } from "../lib/board";
 import type { LedgerData } from "../lib/ledger";
+import type { AllNotesData } from "../lib/noteSearch";
+import { AllNotesSearch } from "./AllNotesSearch";
 import { DecisionLedger } from "./DecisionLedger";
 import { TaskBoard } from "./TaskBoard";
 
-export type BoardTab = "tasks" | "decisions";
+export type BoardTab = "tasks" | "decisions" | "search";
 
 /** 決定の置き換え元を選ぶとき（決定事項の台帳から 1 件選ぶ） */
 export interface PickSupersede {
@@ -24,6 +27,7 @@ interface Props {
   /** 読み込み中は null */
   board: BoardData | null;
   decisions: LedgerData | null;
+  allNotes: AllNotesData | null;
   error: string | null;
   onJump(item: FolderNote): void;
   /** 宿題を完了・質問を回答済みにする（done: false で戻す）。失敗したらエラーの文を返す */
@@ -35,37 +39,33 @@ interface Props {
 
 /**
  * フォルダ全体のノートのダイアログ。
- * 「宿題・質問」（未完了の宿題・未回答の質問のボード）と「決定事項」（決定事項の台帳）を切り替える。
+ * 「宿題・質問・リスク」（未完了ボード）、「決定事項」（台帳）、「全ノート検索」（メモ・暗記含む横断検索）を切り替える。
  * 項目を押すとその資料の該当箇所へ移動する。
  */
-export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, error, onJump, onSetDone, onClose, pick }: Props) {
+export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, allNotes, error, onJump, onSetDone, onClose, pick }: Props) {
   const tab = pick ? "decisions" : shownTab;
   // 日付が変わっても開いている間は同じ日で数える
   const [today] = useState(() => new Date());
+  const dialogRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useModalDialog({ containerRef: dialogRef, onClose });
 
   const tabs: [BoardTab, string, number | undefined][] = [
     ["tasks", BOARD_KIND_NAME.all, board?.items.length],
     ["decisions", "決定事項", decisions?.items.length],
+    ["search", "全ノート検索", allNotes?.items.length],
   ];
-  const unreadable = (tab === "tasks" ? board : decisions)?.unreadable ?? [];
+  const unreadable = (tab === "tasks" ? board : tab === "decisions" ? decisions : allNotes)?.unreadable ?? [];
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={pick ? "置き換え元の決定を選ぶ" : "フォルダ全体のノート"}
-        className="flex h-full max-h-[48rem] w-full max-w-5xl flex-col border border-line bg-bg"
+        className="flex h-full max-h-[48rem] w-full max-w-5xl flex-col border border-line bg-bg outline-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1">
@@ -79,14 +79,14 @@ export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, erro
             <>
               <span className="text-dim">フォルダ全体:</span>
               {tabs.map(([t, label, n]) => (
-                <button key={t} onClick={() => onTab(t)} className={`btn ${tab === t ? "on" : ""}`}>
+                <button key={t} type="button" onClick={() => onTab(t)} className={`btn ${tab === t ? "on" : ""}`}>
                   {label}
                   {n !== undefined && ` ${n}`}
                 </button>
               ))}
             </>
           )}
-          <button onClick={onClose} className="btn ml-auto">
+          <button type="button" onClick={onClose} className="btn ml-auto">
             閉じる
           </button>
         </div>
@@ -100,8 +100,10 @@ export function FolderBoard({ root, tab: shownTab, onTab, board, decisions, erro
 
         {tab === "tasks" ? (
           <TaskBoard root={root} data={board} today={today} onJump={onJump} onSetDone={onSetDone} />
-        ) : (
+        ) : tab === "decisions" ? (
           <DecisionLedger data={decisions} today={today} onJump={onJump} pick={pick} />
+        ) : (
+          <AllNotesSearch data={allNotes} today={today} onJump={onJump} />
         )}
       </div>
     </div>

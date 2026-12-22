@@ -14,8 +14,8 @@ export function AppFooter({ selection, isSheet }: { selection: DocSelection | nu
             selection.quote.length > 40 ? selection.quote.slice(0, 40) + "..." : selection.quote
           }"  |  Ctrl+M: ノート追加`
         : isSheet
-          ? "セルをクリック・ドラッグで選択 (Shift+クリックで拡張 / 行・列番号で行・列全体) -> Ctrl+M: ノート追加  |  Ctrl+Shift+M: 全体メモ  |  Ctrl+C: コピー"
-          : "テキスト選択 -> Ctrl+M: ノート追加  |  Ctrl+Shift+M: 全体メモ  |  ハイライトをクリック: ノートへ移動"}
+          ? "セルをクリック・ドラッグで選択 (Shift+クリックで拡張 / 行・列番号で行・列全体) -> Ctrl+M: ノート追加  |  Ctrl+Shift+M: 全体メモ  |  Ctrl+Shift+F: 横断検索  |  ?: ヘルプ"
+          : "テキスト選択 -> Ctrl+M: ノート追加  |  Ctrl+Shift+M: 全体メモ  |  Ctrl+Shift+F: 横断検索  |  ?: ヘルプ"}
     </footer>
   );
 }

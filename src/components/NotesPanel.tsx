@@ -470,6 +470,9 @@ function NoteCard(props: {
   const { note } = view;
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmYesRef = useRef<HTMLButtonElement>(null);
+  const wasConfirmingRef = useRef(false);
   const onEditingRef = useRef(onEditingChange);
   onEditingRef.current = onEditingChange;
   useEffect(() => {
@@ -477,6 +480,15 @@ function NoteCard(props: {
     onEditingRef.current?.(true);
     return () => onEditingRef.current?.(false);
   }, [editing]);
+  useEffect(() => {
+    if (confirmDelete) {
+      wasConfirmingRef.current = true;
+      confirmYesRef.current?.focus();
+    } else if (wasConfirmingRef.current) {
+      wasConfirmingRef.current = false;
+      deleteBtnRef.current?.focus();
+    }
+  }, [confirmDelete]);
   const tag = STATUS_TAG[view.status];
   const kind = note.kind ?? "memo";
   const canClickJump = !editing && !confirmDelete && !!view.target;
@@ -546,7 +558,10 @@ function NoteCard(props: {
           {hasTask(kind) && <TaskLine note={note} kind={kind} />}
           <p
             className={`mt-1 cursor-text whitespace-pre-wrap ${note.done ? "text-dim line-through" : "text-fg"}`}
-            onDoubleClick={() => setEditing(true)}
+            onDoubleClick={() => {
+              setConfirmDelete(false);
+              setEditing(true);
+            }}
             title="ダブルクリックで編集"
           >
             {note.comment ? <MathText text={note.comment} /> : <span className="text-dim">(コメントなし)</span>}
@@ -569,35 +584,55 @@ function NoteCard(props: {
       {note.updatedAt !== note.createdAt && <div className="text-dim">updated {fmt(note.updatedAt)}</div>}
 
       {!editing && (
-        <div className="mt-1 flex flex-wrap items-center gap-x-1">
+        <div
+          className="mt-1 flex flex-wrap items-center gap-x-1"
+          onKeyDown={
+            confirmDelete
+              ? (e) => {
+                  if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+                  const k = e.key.toLowerCase();
+                  if (k === "y") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    props.onDelete();
+                  } else if (k === "n" || e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setConfirmDelete(false);
+                  }
+                }
+              : undefined
+          }
+        >
           {confirmDelete ? (
             <>
-              <span className="text-bright">削除しますか? </span>
-              <button onClick={props.onDelete} className="btn">
+              <span className="text-warn">削除しますか? (y/n)</span>
+              <button ref={confirmYesRef} type="button" onClick={props.onDelete} className="btn text-warn" title="削除を実行 (y)">
                 y
               </button>
-              <button onClick={() => setConfirmDelete(false)} className="btn">
+              <button type="button" onClick={() => setConfirmDelete(false)} className="btn" title="キャンセル (n / Esc)">
                 n
               </button>
             </>
           ) : (
             <>
               {hasTask(kind) && (
-                <button onClick={props.onToggleDone} className="btn">
+                <button type="button" onClick={props.onToggleDone} className="btn">
                   {note.done ? `${KINDS[kind].task.openLabel}に戻す` : `${DONE_LABEL[kind]}にする`}
                 </button>
               )}
-              <button onClick={() => setEditing(true)} className="btn">
+              <button type="button" onClick={() => setEditing(true)} className="btn">
                 編集
               </button>
-              <button onClick={() => setConfirmDelete(true)} className="btn">
+              <button ref={deleteBtnRef} type="button" onClick={() => setConfirmDelete(true)} className="btn">
                 削除
               </button>
-              <button onClick={props.onJump} disabled={!view.target} className="btn">
+              <button type="button" onClick={props.onJump} disabled={!view.target} className="btn">
                 ジャンプ
               </button>
               {kind === "decision" && (
                 <button
+                  type="button"
                   onClick={props.onPickSupersede}
                   className="btn"
                   title="決定を変えたとき、前の決定をフォルダ全体の決定事項から選んでリンクします（経緯を追えるように）"
@@ -607,6 +642,7 @@ function NoteCard(props: {
               )}
               {(view.status !== "ok" || view.stale) && (
                 <button
+                  type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={props.onReattach}
                   disabled={!props.hasSelection}

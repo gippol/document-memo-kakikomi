@@ -24,55 +24,72 @@ export function Banners(props: {
   return (
     <>
       {[...new Set(props.errors.filter((m): m is string => !!m))].map((m) => (
-        <div key={m} className="border-b border-line px-3 py-1 text-bright">
-          [!] {m}
+        <div
+          key={m}
+          role="alert"
+          className="border-b border-line border-l-2 border-l-warn bg-warn/10 px-3 py-1 text-warn"
+        >
+          <span className="font-bold">[!]</span> <span className="text-bright">{m}</span>
         </div>
       ))}
       {props.notice && (
-        <div className="flex items-start gap-2 border-b border-line px-3 py-1">
-          <span className="min-w-0 flex-1">[i] {props.notice}</span>
-          <button onClick={props.onDismissNotice} className="btn shrink-0">
+        <div
+          role="status"
+          className="flex flex-wrap items-start gap-2 border-b border-line border-l-2 border-l-dim bg-panel px-3 py-1"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="text-dim">[i]</span> {props.notice}
+          </span>
+          <button type="button" onClick={props.onDismissNotice} className="btn shrink-0">
             閉じる
           </button>
         </div>
       )}
       {props.dueNotice && (
-        <div className="flex items-center gap-2 border-b border-line px-3 py-1">
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 border-b border-line border-l-2 border-l-accent bg-accent/10 px-3 py-1"
+        >
           <span className="min-w-0 flex-1">
             <span className="text-accent">[!]</span> {props.dueNotice}
           </span>
-          <button onClick={props.onShowBoard} className="btn shrink-0">
-            BOARD で見る
+          <button type="button" onClick={props.onShowBoard} className="btn shrink-0">
+            ボードで見る
           </button>
-          <button onClick={props.onDismissDue} className="btn shrink-0">
+          <button type="button" onClick={props.onDismissDue} className="btn shrink-0">
             閉じる
           </button>
         </div>
       )}
       {props.conflictNotice && (
-        <div className="flex items-start gap-2 border-b border-line px-3 py-1 text-bright">
-          <span className="min-w-0 flex-1">[!] {props.conflictNotice}</span>
-          <button onClick={props.onDismissConflict} className="btn shrink-0">
+        <div
+          role="alert"
+          className="flex flex-wrap items-start gap-2 border-b border-line border-l-2 border-l-warn bg-warn/10 px-3 py-1"
+        >
+          <span className="min-w-0 flex-1 text-bright">
+            <span className="font-bold text-warn">[!]</span> {props.conflictNotice}
+          </span>
+          <button type="button" onClick={props.onDismissConflict} className="btn shrink-0">
             閉じる
           </button>
         </div>
       )}
       {props.invalid && props.invalid.count > 0 && (
-        <div className="border-b border-line px-3 py-1">
-          <span className="text-bright">[W]</span> {props.invalid.path}
+        <div className="border-b border-line border-l-2 border-l-accent bg-panel px-3 py-1">
+          <span className="text-accent">[W]</span> {props.invalid.path}
           {NOTES_SUFFIX} に形式が不正なノートが {props.invalid.count}件あり、表示していません（ファイルにはそのまま残します）
         </div>
       )}
       {stale.total > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line border-l-2 border-l-accent bg-panel px-3 py-1">
           <span>
-            <span className="text-bright">[W]</span> 資料がノート作成後に更新されています: {stale.total}件
+            <span className="text-accent">[W]</span> 資料がノート作成後に更新されています: {stale.total}件
             {stale.moved > 0 && ` / 自動追従 ${stale.moved}`}
             {stale.fuzzy > 0 && ` / 引用文変更 ${stale.fuzzy}`}
             {stale.orphaned > 0 && ` / 該当なし ${stale.orphaned}`}
           </span>
           {stale.total > stale.orphaned && (
-            <button onClick={props.onConfirmStale} disabled={!props.onConfirmStale} className="btn">
+            <button type="button" onClick={props.onConfirmStale} disabled={!props.onConfirmStale} className="btn">
               現在の版で確定
             </button>
           )}

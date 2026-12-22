@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useModalDialog } from "../hooks/useModalDialog";
 import type { FolderNote, FolderNotes } from "../lib/board";
 import { formatDate } from "../lib/noteMeta";
 import { cardOf, isDueCard, nextReview, type Review } from "../lib/review";
@@ -133,18 +134,17 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
     rootRef.current?.focus();
   };
 
+  useModalDialog({ containerRef: rootRef, onClose, initialFocusRef: rootRef });
+
   // 最新の操作をキーから呼ぶ
-  const keys = useRef({ reveal, grade, onClose, revealed, hasCard: Boolean(current) });
-  keys.current = { reveal, grade, onClose, revealed, hasCard: Boolean(current) };
+  const keys = useRef({ reveal, grade, revealed, hasCard: Boolean(current) });
+  keys.current = { reveal, grade, revealed, hasCard: Boolean(current) };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
       // 押しっぱなし・修飾キー付き・日本語入力中は答えにしない（同じカードを 2 回答えないように）
-      if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        k.onClose();
-      } else if ((e.key === " " || e.key === "Enter") && !k.revealed && k.hasCard) {
+      if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if ((e.key === " " || e.key === "Enter") && !k.revealed && k.hasCard) {
         // ボタン等にフォーカスがあるときはそのボタンの操作を優先する
         if (e.target instanceof HTMLElement && e.target.closest("button, a, input, select, textarea")) return;
         e.preventDefault();
@@ -161,8 +161,6 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  useEffect(() => rootRef.current?.focus(), []);
-
   const next = nextDue(inScope);
 
   return (
@@ -171,6 +169,7 @@ export function ReviewDialog({ cards, error, currentPath, onGrade, onJump, onClo
         ref={rootRef}
         tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label="一問一答カード"
         className="flex h-full max-h-[40rem] w-full max-w-3xl flex-col border border-line bg-bg outline-none"
         onMouseDown={(e) => e.stopPropagation()}

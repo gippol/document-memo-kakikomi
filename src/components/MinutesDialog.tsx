@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useModalDialog } from "../hooks/useModalDialog";
 import { api, copyText, errMsg } from "../lib/api";
 import { buildMinutes, minutesFileName } from "../lib/minutes";
 import { buildStudyNote, studyNoteFileName } from "../lib/studyNote";
@@ -44,19 +45,13 @@ export function MinutesDialog({ root, docPath, views, session: initialSession, m
   const [status, setStatus] = useState<{ ok: boolean; msg: string } | null>(null);
   const edited = text !== generated;
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
   // 設定を変えたら作り直す（手直しは破棄される）
   useEffect(() => setText(generated), [generated]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useModalDialog({ containerRef: dialogRef, onClose, initialFocusRef: textareaRef });
 
   const copy = async () => {
     try {
@@ -80,9 +75,12 @@ export function MinutesDialog({ root, docPath, views, session: initialSession, m
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={onClose}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
+        aria-modal="true"
         aria-label={TITLE[mode]}
-        className="flex h-full max-h-[48rem] w-full max-w-4xl flex-col border border-line bg-bg"
+        className="flex h-full max-h-[48rem] w-full max-w-4xl flex-col border border-line bg-bg outline-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1">
@@ -116,6 +114,7 @@ export function MinutesDialog({ root, docPath, views, session: initialSession, m
           </button>
         </div>
         <textarea
+          ref={textareaRef}
           autoFocus
           value={text}
           onChange={(e) => setText(e.target.value)}

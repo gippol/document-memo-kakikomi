@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { itemText, sourceLabel, type FolderNote } from "../lib/board";
-import { groupLedger, ledgerMarkdown, oneLineText, replacesLabel, searchLedger, withoutReplaced, type LedgerData, type LedgerOrder } from "../lib/ledger";
-import { linkDecisions, noteKey, unpickable } from "../lib/supersede";
-import { BoardFooter, BoardRow, firstLine, SourceCell } from "./BoardParts";
+import { groupLedger, ledgerMarkdown, oneLineText, searchLedger, withoutReplaced, type LedgerData, type LedgerOrder } from "../lib/ledger";
+import { linkDecisions, noteKey, resolveDoc, unpickable } from "../lib/supersede";
+import { BoardFooter, BoardRow, NoteLineText, SourceCell } from "./BoardParts";
 import type { PickSupersede } from "./FolderBoard";
+import { MathText } from "./MathText";
 import { KIND_STYLE } from "./NotesPanel";
 
 interface Props {
@@ -114,7 +115,7 @@ export function DecisionLedger({ data, today, onJump, pick }: Props) {
                     {replaced && <span className="shrink-0 text-dim">[置換済]</span>}
                     {isSelf && <span className="shrink-0 text-accent">[この決定]</span>}
                     <span className={`min-w-0 flex-1 truncate ${replaced ? "text-dim line-through" : "text-bright"}`} title={itemText(i)}>
-                      {firstLine(itemText(i))}
+                      <NoteLineText item={i} />
                     </span>
                     <span className="w-[6ch] shrink-0 text-dim">{timeOf(i.note.createdAt)}</span>
                     <SourceCell item={i} />
@@ -154,23 +155,34 @@ function LinkLines({
   hidden: boolean;
 }) {
   if (hidden) return null;
+  const sup = item.note.supersedes;
   const older = links.replaces.get(noteKey(item));
-  const olderLabel = replacesLabel(item, links);
-  if (!olderLabel && newer.length === 0) return null;
+  if (!sup && newer.length === 0) return null;
   const line = "flex w-full gap-x-[1ch] pl-[8ch] pr-1 text-left text-dim enabled:hover:bg-hl enabled:hover:text-fg";
+  const renderLinkText = (n: FolderNote) => (n.note.comment.trim() ? <MathText text={oneLineText(n)} inline /> : oneLineText(n));
   return (
     <>
-      {olderLabel && (
+      {sup && (
         <button onClick={() => older && onJump(older)} disabled={!older?.docExists} className={line} title={older ? "置き換え元の決定へ移動" : undefined}>
           <span className="shrink-0">← 置き換え元:</span>
-          <span className="min-w-0 truncate">{olderLabel}</span>
+          <span className="min-w-0 truncate">
+            {older ? (
+              <>
+                {renderLinkText(older)}（{sourceLabel(older)}）
+              </>
+            ) : (
+              <>
+                {sup.text ? <MathText text={sup.text} inline /> : "（内容不明）"}（{resolveDoc(item.docPath, sup.doc) ?? sup.doc}・見つかりません）
+              </>
+            )}
+          </span>
         </button>
       )}
       {newer.map((n) => (
         <button key={noteKey(n)} onClick={() => onJump(n)} disabled={!n.docExists} className={line} title="置き換え先の決定へ移動">
           <span className="shrink-0">→ 置き換え先:</span>
           <span className="min-w-0 truncate">
-            {oneLineText(n)}（{sourceLabel(n)}）
+            {renderLinkText(n)}（{sourceLabel(n)}）
           </span>
         </button>
       ))}

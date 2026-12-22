@@ -1,7 +1,8 @@
 /** 宿題・質問ボードと決定事項の台帳で共通の部品 */
 import { useState, type ReactNode } from "react";
 import { copyText, errMsg } from "../lib/api";
-import type { FolderNote } from "../lib/board";
+import { itemText, type FolderNote } from "../lib/board";
+import { MathText } from "./MathText";
 
 /** 下端に足すボタン。run は結果の文を返す（キャンセルしたら null。失敗は throw） */
 export interface FooterAction {
@@ -113,4 +114,15 @@ export function SourceCell({ item }: { item: FolderNote }) {
 export function firstLine(s: string): string {
   const lines = s.trim().split(/\r?\n/);
   return lines.length > 1 ? `${lines[0]} …` : lines[0];
+}
+
+/**
+ * ボード・台帳・横断検索の 1 行本文。
+ * コメント本文があるときだけ `$...$` をインライン数式として描画し、コメント空で資料の引用文を出しているときは生文字のままにする
+ */
+export function NoteLineText({ item }: { item: FolderNote }) {
+  if (item.note.comment.trim()) {
+    return <MathText text={firstLine(item.note.comment)} inline />;
+  }
+  return <>{firstLine(itemText(item))}</>;
 }

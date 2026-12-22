@@ -19,6 +19,8 @@ export const LS_KEYS = {
   /** PDF の表示倍率（"fit" で幅合わせ、または % 整数。既定は "fit"） */
   pdfZoom: `${PREFIX}pdfZoom`,
   paneSize: (layout: string) => `${PREFIX}notesSize:${layout}`,
+  /** 左のファイル一覧の幅（px） */
+  treeWidth: `${PREFIX}treeWidth`,
   /** ノートに記録する名前（無ければ git の user.name。空文字は記録しない） */
   author: `${PREFIX}author`,
 };

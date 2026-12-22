@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useModalDialog } from "../hooks/useModalDialog";
 
 interface Props {
   reasons: string[];
@@ -8,35 +9,20 @@ interface Props {
 
 /** 書きかけノートや保存失敗・競合があるときにウィンドウ終了を止める確認ダイアログ */
 export function CloseConfirmDialog({ reasons, onCancel, onConfirm }: Props) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    cancelRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (e.key === "Escape") {
-        // 背面に別のモーダルが開いていても、この終了確認ダイアログだけを閉じる
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onCancel();
-      } else if (e.key === "Tab") {
-        e.preventDefault();
-        const next = document.activeElement === cancelRef.current ? confirmRef.current : cancelRef.current;
-        next?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onCancel]);
+  useModalDialog({ containerRef: dialogRef, onClose: onCancel, capture: true, initialFocusRef: cancelRef });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={onCancel}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="アプリを閉じる確認"
-        className="w-full max-w-xl border border-line bg-bg"
+        className="w-full max-w-xl border border-line bg-bg outline-none"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="border-b border-line px-3 py-1.5 text-warn">[!] 確認してから閉じてください</div>
@@ -51,7 +37,7 @@ export function CloseConfirmDialog({ reasons, onCancel, onConfirm }: Props) {
           <button ref={cancelRef} type="button" onClick={onCancel} className="btn">
             戻って確認する
           </button>
-          <button ref={confirmRef} type="button" onClick={onConfirm} className="btn text-warn">
+          <button type="button" onClick={onConfirm} className="btn text-warn">
             このまま閉じる
           </button>
         </div>
