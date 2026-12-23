@@ -1,10 +1,45 @@
-import { api } from "./api";
+import { api, errMsg } from "./api";
 import { sha256Hex, sha256HexBytes } from "./hash";
 import { loadKatex } from "./katex";
 import { hasMarkdownMath } from "./markdownMath";
 import type { PageImages, PdfCache } from "./pdf";
 import type { HeadingOverrides } from "./docx";
 import type { SheetBook } from "./sheet";
+
+/** フォルダを開いた直後に自動オープンする資料のサイズ上限（10 MB） */
+export const AUTO_OPEN_MAX_BYTES = 10 * 1024 * 1024;
+/** 解析エラー時に再試行しないサイズしきい値（巨大ファイルを 4 回連続解析してメモリを圧迫するのを防ぐ） */
+const LARGE_PARSE_NO_RETRY_BYTES = 10 * 1024 * 1024;
+
+/** バイト数を読みやすい単位に整形する */
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** 再試行しても解決しない資料読み込みエラー（パスワード保護・未対応形式・巨大ファイルの解析失敗など） */
+class NonRetryableDocError extends Error {
+  readonly nonRetryable = true;
+}
+
+/** loadDocument で再試行すべきエラーか（サイズ超過・パスワード保護・権限外パス・未対応形式は即座に打ち切る） */
+export function isRetryableLoadError(err: unknown): boolean {
+  if (err instanceof NonRetryableDocError) return false;
+  const msg = errMsg(err);
+  if (
+    msg.includes("サイズが大きすぎます") ||
+    msg.includes("開いていないフォルダ") ||
+    msg.includes("資料フォルダの外") ||
+    msg.includes("不正なパス")
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * 表示用に読み込んだ資料。
@@ -96,7 +131,8 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     try {
       converted = await docxToHtml(bytes, opts.docxHeadings);
     } catch (e) {
-      throw new Error(`Word ファイルを解析できません（${e instanceof Error ? e.message : e}）`);
+      const msg = `Word ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
+      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
     }
     return {
       kind,
@@ -116,7 +152,8 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     try {
       converted = xlsxToBook(bytes);
     } catch (e) {
-      throw new Error(`Excel ファイルを解析できません（${e instanceof Error ? e.message : e}）`);
+      const msg = `Excel ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
+      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
     }
     return { kind, book: converted.book, warnings: converted.warnings, sha256: await sha256Hex(converted.text) };
   }
@@ -127,7 +164,8 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     try {
       converted = await pptxToHtml(bytes);
     } catch (e) {
-      throw new Error(`PowerPoint ファイルを解析できません（${e instanceof Error ? e.message : e}）`);
+      const msg = `PowerPoint ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
+      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
     }
     return {
       kind,
@@ -150,8 +188,9 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
       converted = await pdfToHtml(bytes, pdfCache(key));
     } catch (e) {
       const name = e instanceof Error ? e.name : "";
-      if (name === "PasswordException") throw new Error("パスワード付きの PDF は開けません");
-      throw new Error(`PDF ファイルを解析できません（${e instanceof Error ? e.message : e}）`);
+      if (name === "PasswordException") throw new NonRetryableDocError("パスワード付きの PDF は開けません");
+      const msg = `PDF ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
+      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
     }
     return {
       kind,
@@ -163,7 +202,7 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
       sha256: await sha256Hex(converted.text),
     };
   }
-  throw new Error(`未対応の形式です: ${path}`);
+  throw new NonRetryableDocError(`未対応の形式です: ${path}`);
 }
 
 /** PDF の描画結果を、アプリのキャッシュフォルダに読み書きする */
@@ -181,13 +220,14 @@ function pdfCache(key: string): PdfCache {
 
 /**
  * 資料を読み込む。Word などは保存中に一瞬ファイルが消えたりロックされたりするため、少し待って再試行する。
+ * サイズ超過・パスワード付き PDF・未対応形式・大容量ファイルの解析失敗など、再試行しても解決しないエラーは即座に失敗させる。
  */
 export async function loadDocument(root: string, path: string, opts: LoadOptions = {}, retries = 3): Promise<LoadedDoc> {
   for (let i = 0; ; i++) {
     try {
       return await loadOnce(root, path, opts);
     } catch (e) {
-      if (i >= retries) throw e;
+      if (i >= retries || !isRetryableLoadError(e)) throw e;
       await new Promise((r) => setTimeout(r, 400));
     }
   }

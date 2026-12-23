@@ -9,7 +9,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -18,6 +18,13 @@ const NOTES_SUFFIX: &str = ".notes.json";
 const CONFIG_FILE: &str = ".document-memo-kakikomi.json";
 const SUPPORTED_EXT: &[&str] = &["md", "markdown", "docx", "pptx", "xlsx", "xlsm", "xls", "pdf"];
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist"];
+/// ディレクトリ走査の深さ上限・エントリ数上限（スタックオーバーフローや巨大フォルダでの暴走を防ぐ）
+const MAX_WALK_DEPTH: usize = 32;
+const MAX_WALK_ENTRIES: usize = 50_000;
+/// 1 ファイルあたりの読み込みサイズ上限（メモリ逼迫・WebView2 クラッシュを防ぐ）
+const MAX_TEXT_DOC_SIZE: u64 = 20 * 1024 * 1024;
+const MAX_BINARY_DOC_SIZE: u64 = 100 * 1024 * 1024;
+const MAX_NOTES_FILE_SIZE: u64 = 16 * 1024 * 1024;
 
 /// いま開いている資料フォルダ。各コマンドはここに登録された root に対してのみ動く。
 struct OpenFolder {
@@ -29,7 +36,7 @@ struct OpenFolder {
 }
 
 #[derive(Default)]
-struct FolderState(Mutex<Option<OpenFolder>>);
+struct FolderState(Arc<Mutex<Option<OpenFolder>>>);
 
 /// 登録済みのフォルダと一致する root か確認し、(root のパス, 正規化したパス) を返す。
 fn checked_root(state: &FolderState, root: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -49,6 +56,8 @@ struct DocEntry {
     /// ルートからの相対パス（区切りは `/`）
     path: String,
     has_notes: bool,
+    /// ファイルサイズ（バイト）
+    size: u64,
 }
 
 /// 対応する資料が見つからない（資料のリネーム・移動・削除で取り残された）ノートファイル
@@ -62,9 +71,12 @@ struct OrphanNotes {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DocList {
     docs: Vec<DocEntry>,
     orphans: Vec<OrphanNotes>,
+    /// 走査の深さ上限または件数上限に達して一部を省略したか
+    truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -172,31 +184,119 @@ fn is_supported(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// ノートファイルに含まれるノートの件数
-fn count_notes(path: &Path) -> Option<usize> {
+fn format_size_mb(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 10.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+fn read_file_bounded(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{label}を読めません: {e}"))?;
+    if meta.len() > limit {
+        return Err(format!(
+            "{label}のサイズが大きすぎます（{} / 上限 {}）",
+            format_size_mb(meta.len()),
+            format_size_mb(limit)
+        ));
+    }
+    fs::read(path).map_err(|e| format!("{label}を読めません: {e}"))
+}
+
+fn read_string_bounded(path: &Path, limit: u64, label: &str) -> Result<String, String> {
+    let bytes = read_file_bounded(path, limit, label)?;
+    String::from_utf8(bytes).map_err(|e| format!("{label}を読めません: {e}"))
+}
+
+/// ノートファイルに含まれるノートの件数（上限超過のファイルは読まない）
+fn count_notes(path: &Path, size: u64) -> Option<usize> {
+    if size > MAX_NOTES_FILE_SIZE {
+        return None;
+    }
     let json: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     json.get("notes")?.as_array().map(Vec::len)
 }
 
-/// フォルダ内のファイルを再帰的にたどる（隠しファイル・Word のロックファイル (~$xxx.docx)・SKIP_DIRS は除外。
-/// シンボリックリンクはたどらない）。f にはファイルのパスとファイル名を渡す
-fn visit_files(dir: &Path, f: &mut impl FnMut(&Path, &str)) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || name.starts_with("~$") {
+/// フォルダ内のファイルを反復的にたどる（隠しファイル・Word のロックファイル (~$xxx.docx)・SKIP_DIRS・
+/// シンボリックリンク／ジャンクションは除外）。
+/// スタックオーバーフローや巨大フォルダでの暴走を防ぐため、深さ・走査件数に上限を設ける。
+/// 上限に達して一部を省略した場合は true を返す。
+fn visit_files_bounded(
+    dir: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    f: &mut impl FnMut(&Path, &str, u64),
+) -> bool {
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
+    let mut seen = 0usize;
+    let mut truncated = false;
+
+    while let Some((cur, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&cur) else {
             continue;
-        }
-        let Ok(ft) = entry.file_type() else { continue };
-        if ft.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
-                visit_files(&path, f);
+        };
+        for entry in entries.flatten() {
+            if seen >= max_entries {
+                truncated = true;
+                return truncated;
             }
-        } else if ft.is_file() {
-            f(&path, &name);
+            seen += 1;
+
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.starts_with("~$") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if !SKIP_DIRS.contains(&name.as_str()) {
+                    if depth < max_depth {
+                        stack.push((path, depth + 1));
+                    } else {
+                        truncated = true;
+                    }
+                }
+            } else if ft.is_file() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                f(&path, &name, size);
+            }
         }
     }
+    truncated
+}
+
+fn visit_files(dir: &Path, f: &mut impl FnMut(&Path, &str, u64)) -> bool {
+    visit_files_bounded(dir, MAX_WALK_DEPTH, MAX_WALK_ENTRIES, f)
+}
+
+/// ファイル監視イベントをフロントエンドへ送るべきか。
+/// フォルダ直下の設定ファイル（.document-memo-kakikomi.json）は通知対象とし、
+/// それ以外の隠しファイル／隠しフォルダ（.git 等）・SKIP_DIRS（node_modules 等）・
+/// 一時ファイル（*.tmp）・Office ロックファイル（~$*）は除外する。
+fn should_emit_fs_change(rel: &str) -> bool {
+    if rel == CONFIG_FILE {
+        return true;
+    }
+    if rel.is_empty() || rel.ends_with(".tmp") {
+        return false;
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty()
+            || seg.starts_with('.')
+            || seg.starts_with("~$")
+            || SKIP_DIRS.contains(&seg)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// ノートファイルのパスから、対応形式の資料のパスを求める（ノートファイルでなければ None）
@@ -206,7 +306,7 @@ fn doc_of_notes(path: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut DocList) {
-    visit_files(dir, &mut |path, name| {
+    out.truncated = visit_files(dir, &mut |path, name, size| {
         if is_supported(path) {
             if let Some(rel) = to_rel(root, path) {
                 let mut np = path.to_path_buf().into_os_string();
@@ -214,6 +314,7 @@ fn walk(root: &Path, dir: &Path, out: &mut DocList) {
                 out.docs.push(DocEntry {
                     path: rel,
                     has_notes: Path::new(&np).exists(),
+                    size,
                 });
             }
         } else if let Some(doc) = doc_of_notes(path, name) {
@@ -223,7 +324,7 @@ fn walk(root: &Path, dir: &Path, out: &mut DocList) {
             {
                 out.orphans.push(OrphanNotes {
                     path: rel,
-                    note_count: count_notes(path),
+                    note_count: count_notes(path, size),
                 });
             }
         }
@@ -244,12 +345,15 @@ struct NotesEntry {
 
 fn collect_notes(root: &Path) -> Vec<NotesEntry> {
     let mut out = Vec::new();
-    visit_files(root, &mut |path, name| {
+    visit_files(root, &mut |path, name, size| {
         let Some(doc) = doc_of_notes(path, name) else { return };
         let Some(rel) = to_rel(root, &doc) else { return };
+        let json = (size <= MAX_NOTES_FILE_SIZE)
+            .then(|| fs::read_to_string(path).ok())
+            .flatten();
         out.push(NotesEntry {
             path: rel,
-            json: fs::read_to_string(path).ok(),
+            json,
             doc_exists: fs::symlink_metadata(&doc).is_ok(),
         });
     });
@@ -258,105 +362,135 @@ fn collect_notes(root: &Path) -> Vec<NotesEntry> {
 }
 
 #[tauri::command]
-fn list_documents(state: State<FolderState>, root: String) -> Result<DocList, String> {
+async fn list_documents(state: State<'_, FolderState>, root: String) -> Result<DocList, String> {
     let (root_path, _) = checked_root(&state, &root)?;
-    if !root_path.is_dir() {
-        return Err(format!("フォルダが見つかりません: {root}"));
-    }
-    let mut out = DocList {
-        docs: Vec::new(),
-        orphans: Vec::new(),
-    };
-    walk(&root_path, &root_path, &mut out);
-    out.docs.sort_by_key(|d| d.path.to_lowercase());
-    out.orphans.sort_by_key(|o| o.path.to_lowercase());
-    Ok(out)
+    tauri::async_runtime::spawn_blocking(move || {
+        if !root_path.is_dir() {
+            return Err(format!("フォルダが見つかりません: {root}"));
+        }
+        let mut out = DocList {
+            docs: Vec::new(),
+            orphans: Vec::new(),
+            truncated: false,
+        };
+        walk(&root_path, &root_path, &mut out);
+        out.docs.sort_by_key(|d| d.path.to_lowercase());
+        out.orphans.sort_by_key(|o| o.path.to_lowercase());
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// フォルダ内のすべてのノートファイルを読む（フォルダ全体の宿題・質問ボード用）。
 /// 中身の検証はフロントエンドの parseNotesFile で行う
 #[tauri::command]
-fn list_all_notes(state: State<FolderState>, root: String) -> Result<Vec<NotesEntry>, String> {
+async fn list_all_notes(state: State<'_, FolderState>, root: String) -> Result<Vec<NotesEntry>, String> {
     let (root_path, _) = checked_root(&state, &root)?;
-    if !root_path.is_dir() {
-        return Err(format!("フォルダが見つかりません: {root}"));
-    }
-    Ok(collect_notes(&root_path))
+    tauri::async_runtime::spawn_blocking(move || {
+        if !root_path.is_dir() {
+            return Err(format!("フォルダが見つかりません: {root}"));
+        }
+        Ok(collect_notes(&root_path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn read_document(state: State<FolderState>, root: String, rel: String) -> Result<DocContent, String> {
+async fn read_document(state: State<'_, FolderState>, root: String, rel: String) -> Result<DocContent, String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    let path = resolve_existing(&root_path, &canon, &rel)?.ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
-    let bytes = fs::read(&path).map_err(|e| format!("資料を読めません: {e}"))?;
-    // ハッシュは生のバイト列から（文字コードの判定結果が変わっても旧版扱いにならない）
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let (content, encoding) = decode_text(&bytes);
-    Ok(DocContent {
-        content,
-        sha256,
-        encoding: encoding.to_string(),
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve_existing(&root_path, &canon, &rel)?
+            .ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
+        let bytes = read_file_bounded(&path, MAX_TEXT_DOC_SIZE, &format!("資料「{rel}」"))?;
+        // ハッシュは生のバイト列から（文字コードの判定結果が変わっても旧版扱いにならない）
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let (content, encoding) = decode_text(&bytes);
+        Ok(DocContent {
+            content,
+            sha256,
+            encoding: encoding.to_string(),
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// バイナリ資料（.docx など）をそのまま返す。解析はフロントエンド側で行う。
 #[tauri::command]
-fn read_document_bytes(
-    state: State<FolderState>,
+async fn read_document_bytes(
+    state: State<'_, FolderState>,
     root: String,
     rel: String,
 ) -> Result<Response, String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    let path = resolve_existing(&root_path, &canon, &rel)?.ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
-    let bytes = fs::read(&path).map_err(|e| format!("資料を読めません: {e}"))?;
-    Ok(Response::new(bytes))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve_existing(&root_path, &canon, &rel)?
+            .ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
+        let bytes = read_file_bounded(&path, MAX_BINARY_DOC_SIZE, &format!("資料「{rel}」"))?;
+        Ok(Response::new(bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn read_notes(state: State<FolderState>, root: String, rel: String) -> Result<Option<String>, String> {
+async fn read_notes(state: State<'_, FolderState>, root: String, rel: String) -> Result<Option<String>, String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    let Some(path) = resolve_existing(&root_path, &canon, &notes_rel(&rel))? else {
-        return Ok(None);
-    };
-    fs::read_to_string(&path)
-        .map(Some)
-        .map_err(|e| format!("ノートファイルを読めません: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = resolve_existing(&root_path, &canon, &notes_rel(&rel))? else {
+            return Ok(None);
+        };
+        read_string_bounded(&path, MAX_NOTES_FILE_SIZE, "ノートファイル").map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// フォルダ直下の設定ファイルを読む（無ければ None）。
 #[tauri::command]
-fn read_config(state: State<FolderState>, root: String) -> Result<Option<String>, String> {
+async fn read_config(state: State<'_, FolderState>, root: String) -> Result<Option<String>, String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    let Some(path) = resolve_existing(&root_path, &canon, CONFIG_FILE)? else {
-        return Ok(None);
-    };
-    fs::read_to_string(&path)
-        .map(Some)
-        .map_err(|e| format!("設定ファイルを読めません: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = resolve_existing(&root_path, &canon, CONFIG_FILE)? else {
+            return Ok(None);
+        };
+        read_string_bounded(&path, MAX_NOTES_FILE_SIZE, "設定ファイル").map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// git の user.name（ノートを書いた人の名前の既定値）。git が無い・名前が設定されていなければ None。
 /// root を渡すと、そのフォルダの git の設定（リポジトリごとの名前）も見る。
 #[tauri::command]
-fn git_user_name(state: State<FolderState>, root: Option<String>) -> Result<Option<String>, String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["config", "--get", "user.name"]);
-    if let Some(root) = root {
-        let (root_path, _) = checked_root(&state, &root)?;
-        cmd.current_dir(root_path);
-    }
-    // コンソールのウィンドウを一瞬出さない（CREATE_NO_WINDOW）
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    Ok(cmd
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty()))
+async fn git_user_name(state: State<'_, FolderState>, root: Option<String>) -> Result<Option<String>, String> {
+    let root_path = match root {
+        Some(r) => Some(checked_root(&state, &r)?.0),
+        None => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(["config", "--get", "user.name"]);
+        if let Some(root_path) = root_path {
+            cmd.current_dir(root_path);
+        }
+        // コンソールのウィンドウを一瞬出さない（CREATE_NO_WINDOW）
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        Ok(cmd
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 保存しようとしたノートファイルが、最後に読んだ／書いた内容から外部で変更されていたときのエラー。
@@ -374,37 +508,41 @@ fn matches_on_disk(path: &Path, expected: Option<&str>) -> Result<bool, String> 
 /// ノートファイルをアトミックに書き込む（一時ファイル → rename）。
 /// ディスク上の内容が expected と異なる（外部で変更された）ときは書き込まず `NOTES_CONFLICT` を返す。
 #[tauri::command]
-fn write_notes(
-    state: State<FolderState>,
+async fn write_notes(
+    state: State<'_, FolderState>,
     root: String,
     rel: String,
     content: String,
     expected: Option<String>,
 ) -> Result<(), String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    let path = resolve_for_write(&root_path, &canon, &notes_rel(&rel))?;
-    if !matches_on_disk(&path, expected.as_deref())? {
-        return Err(NOTES_CONFLICT.to_string());
-    }
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    // 一時ファイルの名前でリンクが置かれていても、たどった先には書かない
-    if fs::symlink_metadata(&tmp).is_ok() {
-        fs::remove_file(&tmp).map_err(|e| format!("保存に失敗しました: {e}"))?;
-    }
-    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("保存に失敗しました: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("保存に失敗しました: {e}")
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve_for_write(&root_path, &canon, &notes_rel(&rel))?;
+        if !matches_on_disk(&path, expected.as_deref())? {
+            return Err(NOTES_CONFLICT.to_string());
+        }
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        // 一時ファイルの名前でリンクが置かれていても、たどった先には書かない
+        if fs::symlink_metadata(&tmp).is_ok() {
+            fs::remove_file(&tmp).map_err(|e| format!("保存に失敗しました: {e}"))?;
+        }
+        fs::write(&tmp, content.as_bytes()).map_err(|e| format!("保存に失敗しました: {e}"))?;
+        fs::rename(&tmp, &path).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("保存に失敗しました: {e}")
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 競合した編集を `<資料名>.notes.conflict-<tag>.json` に退避する（既存ファイルは上書きしない）。
 /// 作成したファイルのルートからの相対パスを返す。
 #[tauri::command]
-fn write_notes_backup(
-    state: State<FolderState>,
+async fn write_notes_backup(
+    state: State<'_, FolderState>,
     root: String,
     rel: String,
     tag: String,
@@ -414,36 +552,42 @@ fn write_notes_backup(
         return Err(format!("不正な退避名です: {tag}"));
     }
     let (root_path, canon) = checked_root(&state, &root)?;
-    for i in 1..=99 {
-        let suffix = if i == 1 { String::new() } else { format!("-{i}") };
-        let backup_rel = format!("{rel}.notes.conflict-{tag}{suffix}.json");
-        let path = resolve_for_write(&root_path, &canon, &backup_rel)?;
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut f) => {
-                use std::io::Write;
-                f.write_all(content.as_bytes())
-                    .map_err(|e| format!("退避に失敗しました: {e}"))?;
-                return Ok(backup_rel);
+    tauri::async_runtime::spawn_blocking(move || {
+        for i in 1..=99 {
+            let suffix = if i == 1 { String::new() } else { format!("-{i}") };
+            let backup_rel = format!("{rel}.notes.conflict-{tag}{suffix}.json");
+            let path = resolve_for_write(&root_path, &canon, &backup_rel)?;
+            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    use std::io::Write;
+                    f.write_all(content.as_bytes())
+                        .map_err(|e| format!("退避に失敗しました: {e}"))?;
+                    return Ok(backup_rel);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("退避に失敗しました: {e}")),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("退避に失敗しました: {e}")),
         }
-    }
-    Err("退避ファイルを作成できません（同名のファイルが多すぎます）".to_string())
+        Err("退避ファイルを作成できません（同名のファイルが多すぎます）".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 孤立したノートファイル（対応する資料が無いもの）を削除する。付け替え先へ書き込んだ後に使う。
 /// - 資料が存在するノートファイルは削除しない
 /// - ディスク上の内容が expected（付け替えのために読んだ内容）と異なれば削除せず `NOTES_CONFLICT` を返す
 #[tauri::command]
-fn delete_orphan_notes(
-    state: State<FolderState>,
+async fn delete_orphan_notes(
+    state: State<'_, FolderState>,
     root: String,
     rel: String,
     expected: String,
 ) -> Result<(), String> {
     let (root_path, canon) = checked_root(&state, &root)?;
-    remove_orphan_notes(&root_path, &canon, &rel, &expected)
+    tauri::async_runtime::spawn_blocking(move || remove_orphan_notes(&root_path, &canon, &rel, &expected))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn remove_orphan_notes(root: &Path, canon: &Path, rel: &str, expected: &str) -> Result<(), String> {
@@ -461,6 +605,7 @@ fn remove_orphan_notes(root: &Path, canon: &Path, rel: &str, expected: &str) -> 
 }
 
 /// 書き出すファイルの形式（保存ダイアログの題名・ファイルの種類、使える拡張子。先頭が既定）
+#[derive(Clone, Copy)]
 struct ExportFormat {
     title: &'static str,
     filter: &'static str,
@@ -521,33 +666,39 @@ fn export_target(path: PathBuf, format: &ExportFormat, source_doc: Option<&Path>
 
 /// 保存ダイアログで選んだ場所に content を書き出す。保存先はフロントエンドから受け取らず、ここで出したダイアログの結果だけを使う。
 /// 保存したファイルのパスを返す（キャンセルしたら None）。
-fn save_with_dialog(
+async fn save_with_dialog(
     app: &AppHandle,
     window: &tauri::Window,
     dir: &Path,
     file_name: &str,
-    format: &ExportFormat,
-    source_doc: Option<&Path>,
-    content: &str,
+    format: ExportFormat,
+    source_doc: Option<PathBuf>,
+    content: String,
 ) -> Result<Option<String>, String> {
-    // 非同期コマンドはメインスレッドの外で動くので、ダイアログを待ってよい。
+    // 非ブロッキングのコールバック版を使い、チャネル断によるパニックや Tokio ワーカースレッドの専有を避ける。
     // 親ウィンドウを指定して、アプリの後ろに隠れないようにする（モーダルになる）
-    let Some(picked) = app
-        .dialog()
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    app.dialog()
         .file()
         .set_parent(window)
         .set_title(format.title)
         .set_directory(dir)
         .set_file_name(file_name)
         .add_filter(format.filter, &format.exts[..1])
-        .blocking_save_file()
-    else {
+        .save_file(move |picked| {
+            let _ = tx.try_send(picked);
+        });
+    let Some(picked) = rx.recv().await.flatten() else {
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| format!("保存先を扱えません: {e}"))?;
-    let path = export_target(path, format, source_doc)?;
-    fs::write(&path, content.as_bytes()).map_err(|e| format!("保存に失敗しました: {e}"))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = export_target(path, &format, source_doc.as_deref())?;
+        fs::write(&path, content.as_bytes()).map_err(|e| format!("保存に失敗しました: {e}"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 議事録（kind が "study" ならまとめノート）の Markdown を、保存ダイアログで選んだ場所に書き出す（既定は資料と同じフォルダ）。
@@ -563,14 +714,20 @@ async fn save_minutes(
     kind: Option<String>,
 ) -> Result<Option<String>, String> {
     let format = match kind.as_deref() {
-        None | Some("minutes") => &MINUTES_FORMAT,
-        Some("study") => &STUDY_NOTE_FORMAT,
+        None | Some("minutes") => MINUTES_FORMAT,
+        Some("study") => STUDY_NOTE_FORMAT,
         Some(k) => return Err(format!("書き出しの種類が不正です: {k}")),
     };
     let (root_path, canon) = checked_root(&state, &root)?;
-    let source = resolve_existing(&root_path, &canon, &rel)?.ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
-    let dir = source.parent().map(Path::to_path_buf).unwrap_or(root_path);
-    save_with_dialog(&app, &window, &dir, &file_name, format, Some(&source), &content)
+    let (source, dir) = tauri::async_runtime::spawn_blocking(move || {
+        let source = resolve_existing(&root_path, &canon, &rel)?
+            .ok_or_else(|| format!("資料が見つかりません: {rel}"))?;
+        let dir = source.parent().map(Path::to_path_buf).unwrap_or(root_path);
+        Ok::<_, String>((source, dir))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    save_with_dialog(&app, &window, &dir, &file_name, format, Some(source), content).await
 }
 
 /// フォルダ全体の宿題・質問の書き出し（format は "csv" か "issue"）を、保存ダイアログで選んだ場所に書き出す（既定は資料フォルダ）。
@@ -586,7 +743,7 @@ async fn save_export(
 ) -> Result<Option<String>, String> {
     let (root_path, _) = checked_root(&state, &root)?;
     let format = board_export_format(&format)?;
-    save_with_dialog(&app, &window, &root_path, &file_name, &format, None, &content)
+    save_with_dialog(&app, &window, &root_path, &file_name, format, None, content).await
 }
 
 /// 利用者がフォルダ選択ダイアログで選んだフォルダの一覧（新しい順）を置くファイル。
@@ -634,21 +791,28 @@ fn write_allowed_folders(path: &Path, list: &[String]) -> Result<(), String> {
 /// 最近開いた（許可済みの）フォルダの一覧を新しい順で返す。
 /// 共有フォルダが切断されていても UI が固まらないよう、ここでは各パスの存在確認は行わない。
 #[tauri::command]
-fn list_allowed_folders(app: AppHandle) -> Result<Vec<String>, String> {
-    Ok(read_allowed_folders(&allowed_folders_path(&app)?))
+async fn list_allowed_folders(app: AppHandle) -> Result<Vec<String>, String> {
+    let path = allowed_folders_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(read_allowed_folders(&path)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 指定したフォルダを「最近開いたフォルダ」の許可一覧から外し、更新後の一覧を返す。
 #[tauri::command]
-fn remove_allowed_folder(app: AppHandle, root: String) -> Result<Vec<String>, String> {
+async fn remove_allowed_folder(app: AppHandle, root: String) -> Result<Vec<String>, String> {
     let path = allowed_folders_path(&app)?;
-    let prev = read_allowed_folders(&path);
-    let prev_len = prev.len();
-    let next = forget_folder(prev, &root);
-    if next.len() != prev_len {
-        write_allowed_folders(&path, &next)?;
-    }
-    Ok(next)
+    tauri::async_runtime::spawn_blocking(move || {
+        let prev = read_allowed_folders(&path);
+        let prev_len = prev.len();
+        let next = forget_folder(prev, &root);
+        if next.len() != prev_len {
+            write_allowed_folders(&path, &next)?;
+        }
+        Ok(next)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// フォルダ選択ダイアログを出し、選ばれたフォルダを「開いてよいフォルダ」として覚える。
@@ -656,13 +820,15 @@ fn remove_allowed_folder(app: AppHandle, root: String) -> Result<Vec<String>, St
 /// 選択ダイアログは WebView に許可せず、ここで出したダイアログの結果だけを使う。
 #[tauri::command]
 async fn pick_folder(app: AppHandle, window: tauri::Window) -> Result<Option<String>, String> {
-    let Some(picked) = app
-        .dialog()
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    app.dialog()
         .file()
         .set_parent(&window)
         .set_title("資料フォルダを開く")
-        .blocking_pick_folder()
-    else {
+        .pick_folder(move |picked| {
+            let _ = tx.try_send(picked);
+        });
+    let Some(picked) = rx.recv().await.flatten() else {
         return Ok(None);
     };
     let root = picked
@@ -671,7 +837,12 @@ async fn pick_folder(app: AppHandle, window: tauri::Window) -> Result<Option<Str
         .to_string_lossy()
         .into_owned();
     let path = allowed_folders_path(&app)?;
-    write_allowed_folders(&path, &remember_folder(read_allowed_folders(&path), &root))?;
+    let root_for_write = root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_allowed_folders(&path, &remember_folder(read_allowed_folders(&path), &root_for_write))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(Some(root))
 }
 
@@ -681,51 +852,60 @@ async fn pick_folder(app: AppHandle, window: tauri::Window) -> Result<Option<Str
 /// - 資料内の相対画像はカスタムプロトコル `docasset` で、いま開いているフォルダ内のみ配信する
 ///   （フォルダを切り替えると前のフォルダの画像は即座に配信対象外になる）
 #[tauri::command]
-fn open_folder(app: AppHandle, state: State<FolderState>, root: String) -> Result<(), String> {
+async fn open_folder(app: AppHandle, state: State<'_, FolderState>, root: String) -> Result<(), String> {
     let allowed_path = allowed_folders_path(&app)?;
-    let allowed = read_allowed_folders(&allowed_path);
-    if !allowed.contains(&root) {
-        return Err(format!("「資料フォルダを開く」からもう一度選んでください: {root}"));
-    }
-    let root_path = PathBuf::from(&root);
-    if !root_path.is_absolute() || !root_path.is_dir() {
-        return Err(format!("フォルダが見つかりません: {root}"));
-    }
-    let canon = fs::canonicalize(&root_path).map_err(|e| format!("フォルダを開けません: {e}"))?;
-    let watch_root = root_path.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else { return };
-        if matches!(event.kind, EventKind::Access(_)) {
-            return;
+    let state_arc = Arc::clone(&state.0);
+    tauri::async_runtime::spawn_blocking(move || {
+        let allowed = read_allowed_folders(&allowed_path);
+        if !allowed.contains(&root) {
+            return Err(format!("「資料フォルダを開く」からもう一度選んでください: {root}"));
         }
-        let paths: Vec<String> = event
-            .paths
-            .iter()
-            .filter_map(|p| to_rel(&watch_root, p))
-            .filter(|p| !p.ends_with(".tmp") && !p.rsplit('/').next().unwrap_or("").starts_with("~$"))
-            .collect();
-        if !paths.is_empty() {
-            let _ = app.emit("fs-changed", paths);
+        let root_path = PathBuf::from(&root);
+        if !root_path.is_absolute() || !root_path.is_dir() {
+            return Err(format!("フォルダが見つかりません: {root}"));
         }
-    })
-    .map_err(|e| e.to_string())?;
-    watcher
-        .watch(&root_path, RecursiveMode::Recursive)
+        let canon = fs::canonicalize(&root_path).map_err(|e| format!("フォルダを開けません: {e}"))?;
+        let watch_root = root_path.clone();
+        let emit_app = app.clone();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(event) = res else { return };
+            if matches!(event.kind, EventKind::Access(_)) {
+                return;
+            }
+            let paths: Vec<String> = event
+                .paths
+                .iter()
+                .filter_map(|p| to_rel(&watch_root, p))
+                .filter(|p| should_emit_fs_change(p))
+                .collect();
+            if !paths.is_empty() {
+                let _ = emit_app.emit("fs-changed", paths);
+            }
+        })
         .map_err(|e| e.to_string())?;
-    // 最近開いた順の先頭に上げる（保存失敗しても開くこと自体は続行する）
-    if allowed.first().map(String::as_str) != Some(root.as_str()) {
-        let _ = write_allowed_folders(&allowed_path, &remember_folder(allowed, &root));
-    }
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|_| "内部エラー（状態をロックできません）".to_string())?;
-    *guard = Some(OpenFolder {
-        root,
-        canon,
-        _watcher: watcher,
-    });
-    Ok(())
+        watcher
+            .watch(&root_path, RecursiveMode::Recursive)
+            .map_err(|e| e.to_string())?;
+        // 最近開いた順の先頭に上げる（保存失敗しても開くこと自体は続行する）
+        if allowed.first().map(String::as_str) != Some(root.as_str()) {
+            let _ = write_allowed_folders(&allowed_path, &remember_folder(allowed, &root));
+        }
+        // 古いウォッチャーの Drop（監視スレッドの終了待ち）は Mutex のロックを外してから行う
+        let old = {
+            let mut guard = state_arc
+                .lock()
+                .map_err(|_| "内部エラー（状態をロックできません）".to_string())?;
+            guard.replace(OpenFolder {
+                root,
+                canon,
+                _watcher: watcher,
+            })
+        };
+        drop(old);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------- PDF の描画結果のキャッシュ ----------
@@ -1174,6 +1354,7 @@ mod tests {
         let mut out = DocList {
             docs: Vec::new(),
             orphans: Vec::new(),
+            truncated: false,
         };
         walk(&root, &root, &mut out);
         out.orphans.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1181,6 +1362,58 @@ mod tests {
         assert_eq!(orphans, vec![("broken.md", None), ("sub/gone.docx", Some(1))]);
         assert_eq!(out.docs.len(), 1);
         assert!(out.docs[0].has_notes);
+        assert_eq!(out.docs[0].size, 1);
+        assert!(!out.truncated);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn visit_files_bounded_respects_depth_and_entry_limits() {
+        let root = temp_dir("walk-limits");
+        fs::create_dir_all(root.join("a/b/c")).unwrap();
+        fs::write(root.join("top.md"), "1").unwrap();
+        fs::write(root.join("a/d1.md"), "2").unwrap();
+        fs::write(root.join("a/b/d2.md"), "3").unwrap();
+        fs::write(root.join("a/b/c/d3.md"), "4").unwrap();
+
+        let mut found = Vec::new();
+        let truncated = visit_files_bounded(&root, 1, 100, &mut |_, name, _| found.push(name.to_string()));
+        assert!(truncated);
+        assert!(found.contains(&"top.md".to_string()));
+        assert!(found.contains(&"d1.md".to_string()));
+        assert!(!found.contains(&"d2.md".to_string()));
+
+        let mut limited = Vec::new();
+        let truncated_entries = visit_files_bounded(&root, 10, 2, &mut |_, name, _| limited.push(name.to_string()));
+        assert!(truncated_entries);
+        assert!(limited.len() <= 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn should_emit_fs_change_filters_noise_but_keeps_config() {
+        assert!(should_emit_fs_change(CONFIG_FILE));
+        assert!(should_emit_fs_change("spec.md"));
+        assert!(should_emit_fs_change("sub/a.md.notes.json"));
+        assert!(!should_emit_fs_change(""));
+        assert!(!should_emit_fs_change(".git/HEAD"));
+        assert!(!should_emit_fs_change("sub/.hidden/a.md"));
+        assert!(!should_emit_fs_change("node_modules/pkg/README.md"));
+        assert!(!should_emit_fs_change("target/debug/out.md"));
+        assert!(!should_emit_fs_change("dist/index.md"));
+        assert!(!should_emit_fs_change("a.md.notes.json.tmp"));
+        assert!(!should_emit_fs_change("sub/~$report.docx"));
+    }
+
+    #[test]
+    fn read_file_bounded_rejects_oversized_file() {
+        let root = temp_dir("bounded");
+        let p = root.join("big.bin");
+        fs::write(&p, vec![0u8; 1024]).unwrap();
+        assert_eq!(read_file_bounded(&p, 1024, "資料").unwrap().len(), 1024);
+        let err = read_file_bounded(&p, 512, "資料").unwrap_err();
+        assert!(err.contains("サイズが大きすぎます"));
         let _ = fs::remove_dir_all(&root);
     }
 

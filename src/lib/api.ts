@@ -5,6 +5,8 @@ import type { NotesFileEntry } from "./board";
 export interface DocEntry {
   path: string;
   hasNotes: boolean;
+  /** ファイルサイズ（バイト） */
+  size?: number;
 }
 
 /** 対応する資料が見つからない（リネーム・移動・削除で取り残された）ノートファイル */
@@ -18,6 +20,8 @@ export interface OrphanNotes {
 export interface DocList {
   docs: DocEntry[];
   orphans: OrphanNotes[];
+  /** 走査の深さ上限または件数上限に達して一部を省略したか */
+  truncated?: boolean;
 }
 
 export interface DocContent {

@@ -10,6 +10,7 @@ import { useDeleteUndo } from "./useDeleteUndo";
 import { useNoteList } from "./useNoteList";
 import { useRedSheet } from "./useRedSheet";
 import { useShortcuts } from "./useShortcuts";
+import { pickInitialDoc } from "./useWorkspace";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -320,5 +321,25 @@ describe("useCloseGuard", () => {
     } finally {
       window.removeEventListener("keydown", behindEsc);
     }
+  });
+});
+
+describe("pickInitialDoc", () => {
+  const docs = [
+    { path: "a.md", hasNotes: false, size: 1024 },
+    { path: "huge.pdf", hasNotes: true, size: 25 * 1024 * 1024 },
+  ];
+
+  it("初めて開くフォルダ（lastDoc なし）や前回の資料が消えた場合は自動オープンしない", () => {
+    expect(pickInitialDoc(docs, null)).toEqual({ doc: null });
+    expect(pickInitialDoc(docs, "missing.md")).toEqual({ doc: null });
+  });
+
+  it("前回開いていた通常サイズの資料は自動オープン対象として返す", () => {
+    expect(pickInitialDoc(docs, "a.md")).toEqual({ doc: docs[0] });
+  });
+
+  it("前回開いていた資料でも上限サイズを超える場合は自動オープンをスキップする", () => {
+    expect(pickInitialDoc(docs, "huge.pdf")).toEqual({ doc: null, skippedLarge: docs[1] });
   });
 });

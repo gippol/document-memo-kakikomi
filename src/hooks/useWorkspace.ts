@@ -1,12 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg, NOTES_CONFLICT, type DocEntry, type OrphanNotes } from "../lib/api";
 import { CONFIG_FILE, DEFAULT_CONFIG, parseConfig, type FolderConfig, type NoteTemplate } from "../lib/config";
-import { disposeDoc, loadDocument, type LoadedDoc } from "../lib/document";
+import { AUTO_OPEN_MAX_BYTES, disposeDoc, formatBytes, loadDocument, type LoadedDoc } from "../lib/document";
 import type { PageSpan, SlideSpan } from "../lib/dom";
 import type { HeadingSpan } from "../lib/place";
 import { mergeNotesFiles, NOTES_SUFFIX, parseNotesFile, serializeNotesFile } from "../lib/notesFile";
 import { LS_KEYS, lsGet, lsRemove, lsSet } from "../lib/storage";
 import { useNotesStore } from "./useNotesStore";
+
+/**
+ * フォルダを開いた直後に自動で開く資料を決める。
+ * - 前回開いていた資料（lastDoc）だけを対象にし、初めて開くフォルダでは自動オープンしない（一覧から選ぶ）
+ * - 前回開いていた資料でも maxBytes を超える大きいファイルは自動オープンをスキップして通知する
+ */
+export function pickInitialDoc(
+  docs: DocEntry[],
+  lastDoc: string | null,
+  maxBytes = AUTO_OPEN_MAX_BYTES,
+): { doc: DocEntry | null; skippedLarge?: DocEntry } {
+  if (!lastDoc) return { doc: null };
+  const found = docs.find((d) => d.path === lastDoc);
+  if (!found) return { doc: null };
+  if (typeof found.size === "number" && found.size > maxBytes) {
+    return { doc: null, skippedLarge: found };
+  }
+  return { doc: found };
+}
 
 interface Options {
   /** 別の資料を開く直前（選択・下書きなど、資料に結びついた画面の状態を消す） */
@@ -56,6 +75,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const configSeq = useRef(0);
   const reloadSeq = useRef(0);
   const recentSeq = useRef(0);
+  const pickingRef = useRef(false);
   const docReloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notes = useNotesStore({
@@ -201,7 +221,6 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         setRoot(r);
         setDocs(list.docs);
         setOrphans(list.orphans);
-        setNotice(null);
         setCurrentPath(null);
         setDoc(null);
         setDocText(null);
@@ -211,10 +230,20 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         resetNotes(true);
         setError(null);
         lsSet(LS_KEYS.lastRoot, r);
+        const last = lsGet(LS_KEYS.lastDoc(r));
+        const { doc: initial, skippedLarge } = pickInitialDoc(list.docs, last);
+        const notices: string[] = [];
+        if (list.truncated) {
+          notices.push("フォルダ内のファイル数が多すぎるか階層が深いため、一部の資料のみ表示しています");
+        }
+        if (skippedLarge) {
+          notices.push(
+            `前回の資料「${skippedLarge.path}」はサイズが大きいため（${formatBytes(skippedLarge.size!)}）自動表示をスキップしました。左の一覧からクリックすると開けます`,
+          );
+        }
+        setNotice(notices.length > 0 ? notices.join(" / ") : null);
         await loadConfig(r);
         if (fSeq !== folderSeq.current) return;
-        const last = lsGet(LS_KEYS.lastDoc(r));
-        const initial = list.docs.find((d) => d.path === last) ?? list.docs[0];
         if (initial) await openDoc(initial.path);
       } catch (e) {
         if (fSeq === folderSeq.current) setError(errMsg(e));
@@ -269,6 +298,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   );
 
   const pickFolder = async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
     try {
       const r = await api.pickFolder();
       if (!r) return;
@@ -276,6 +307,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
       await openFolder(r);
     } catch (e) {
       setError(errMsg(e));
+    } finally {
+      pickingRef.current = false;
     }
   };
 
