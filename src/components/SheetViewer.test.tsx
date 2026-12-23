@@ -140,4 +140,71 @@ describe("SheetViewer", () => {
     act(() => container.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.click());
     expect(togglePaperTone).toHaveBeenCalledTimes(1);
   });
+
+  it("大きいシートでは行を仮想スクロールし、可視範囲のハイライトだけを描き、選択時に getBoundingClientRect を呼ばない", () => {
+    const nRows = 500;
+    const nCols = 8;
+    const rows = Array.from({ length: nRows }, (_, r) =>
+      Array.from({ length: nCols }, (_, c) => (c === 0 ? `項目${r + 1}` : `${r * nCols + c}`)),
+    );
+    const largeSheet = sheet("大規模", rows, [{ r1: 40, c1: 0, r2: 65, c2: 0 }]);
+    const highlights = Array.from({ length: 50 }, (_, i) => ({
+      id: `h-${i}`,
+      sheet: "大規模",
+      range: { r1: i * 10, c1: 1, r2: i * 10, c2: 2 },
+      stale: false,
+      kind: "memo" as const,
+    }));
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    try {
+      mount({ book: { sheets: [largeSheet] }, highlights });
+
+      // 500 行すべてではなく可視範囲＋余白の行だけを描画する（結合セル 40..65 も途切れず含む）
+      const renderedRows = container.querySelectorAll("tbody tr[data-r]");
+      expect(renderedRows.length).toBeGreaterThan(20);
+      expect(renderedRows.length).toBeLessThan(120);
+      expect(container.querySelector("tbody tr.sheet-spacer")).not.toBeNull();
+      expect(td(40, 0).rowSpan).toBe(26);
+      // 画面外のハイライトは描画しない
+      const initialMarks = container.querySelectorAll(".cell-mark").length;
+      expect(initialMarks).toBeGreaterThan(0);
+      expect(initialMarks).toBeLessThan(20);
+
+      // セル選択・範囲拡張・全列選択で getBoundingClientRect を一切呼ばない
+      const gbrSpy = vi.spyOn(Element.prototype, "getBoundingClientRect");
+      down(td(2, 1));
+      down(td(5, 3), { shiftKey: true });
+      down(container.querySelector('th[data-col="2"]')!);
+      expect(gbrSpy).not.toHaveBeenCalled();
+      expect(container.querySelector(".cell-sel")).not.toBeNull();
+      gbrSpy.mockRestore();
+
+      // スクロールすると rAF で描画窓が下へ移動し、後半の行が表示される
+      const sc = container.querySelector<HTMLDivElement>("[tabindex='0']")!;
+      sc.scrollTop = 6000;
+      act(() => {
+        sc.dispatchEvent(new Event("scroll"));
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      // 連続スクロールでも 1 フレーム 1 回に間引かれる
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      act(() => {
+        const cb = rafQueue.shift();
+        cb?.(16);
+      });
+      expect(td(0, 0)).toBeNull();
+      const firstVisibleRow = Number(container.querySelector<HTMLTableRowElement>("tbody tr[data-r]")!.dataset.r);
+      expect(firstVisibleRow).toBeGreaterThan(200);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
 });

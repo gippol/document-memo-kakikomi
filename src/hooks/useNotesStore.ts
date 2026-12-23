@@ -24,7 +24,7 @@ interface Options {
   rootRef: RefObject<string | null>;
   pathRef: RefObject<string | null>;
   /** ノートファイルを書き込めたとき */
-  onWritten(path: string): void;
+  onWritten(path: string, json: string): void;
 }
 
 /**
@@ -228,7 +228,7 @@ export function useNotesStore({ rootRef, pathRef, onWritten }: Options) {
               setSaveState(pendingSave.current ? "pending" : "saved");
               setSaveErrorState(null);
             }
-            onWrittenRef.current(p.path);
+            onWrittenRef.current(p.path, p.json);
           } catch (e) {
             lastWritten.current.set(k, expected);
             if (e === NOTES_CONFLICT) {

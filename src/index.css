@@ -1310,6 +1310,13 @@ select:focus-visible {
 .sheet-grid td.mid {
   text-align: center;
 }
+.sheet-grid tr.sheet-spacer td {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  cursor: default;
+}
 /* 列番号（A, B, ...）と行番号は、スクロールしても見えるよう固定する */
 .sheet-grid th {
   position: sticky;

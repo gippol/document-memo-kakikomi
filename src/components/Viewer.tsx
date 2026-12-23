@@ -268,8 +268,16 @@ export function Viewer(props: Props) {
   const tocNavRef = useRef<HTMLElement>(null);
   /** 描画した本文のテキスト索引（本文が変わるたびに作り直す） */
   const indexRef = useRef<TextIndex | null>(null);
+  /** スクロール追従に使う見出し・スライド／ページ要素のキャッシュ（DOM 変更時だけ取り直す） */
+  const headingElsRef = useRef<HTMLElement[]>([]);
+  const unitElsRef = useRef<{ no: number; el: HTMLElement }[]>([]);
+  const scrollRafRef = useRef<number | null>(null);
+  const syncScrollRef = useRef<() => void>(() => {});
   const cbRef = useRef(props);
   cbRef.current = props;
+
+  // PowerPoint・PDF: スライド／ページの区切り（data-slide / data-page）
+  const unitAttr = doc.kind === "pdf" ? "page" : "slide";
 
   useImperativeHandle(ref, () => ({
     locate(start, end) {
@@ -307,24 +315,37 @@ export function Viewer(props: Props) {
 
   // 描画後のテキストをアンカー基準として親へ渡す
   useLayoutEffect(() => {
-    if (!bodyRef.current) return;
-    const index = new TextIndex(bodyRef.current);
+    const body = bodyRef.current;
+    if (!body) return;
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    const index = new TextIndex(body);
     indexRef.current = index;
-    const spans = slideSpans(bodyRef.current, index);
-    const ps = pageSpans(bodyRef.current, index);
+    const spans = slideSpans(body, index);
+    const ps = pageSpans(body, index);
     setSlides(spans);
     setPages(ps);
     const maxUnit = spans.length > 0 ? spans.length : ps.length;
     setCurrentSlide((c) => (maxUnit > 0 ? Math.min(c, maxUnit) : 1));
     // PDF の見出しは構造・しおりから作ったもの（pdf.ts）。左のページ一覧の中に目次として出す
-    const hs = spans.length > 0 ? [] : headingSpans(bodyRef.current, index);
+    const hs = spans.length > 0 ? [] : headingSpans(body, index);
+    headingElsRef.current = spans.length > 0 ? [] : headingElements(body);
+    unitElsRef.current =
+      doc.kind === "pdf" || doc.kind === "pptx"
+        ? Array.from(body.querySelectorAll<HTMLElement>(`section[data-${unitAttr}]`), (el) => ({
+            no: Number(el.dataset[unitAttr]),
+            el,
+          }))
+        : [];
     setToc(tocEntries(hs, index.text.length));
     jumpedRef.current = null;
     setCurrentHeading(0);
     cbRef.current.onTextReady(index.text, spans, ps, hs);
     setTextVersion((v) => v + 1);
     setFloatPos(null);
-  }, [docKey, katex]);
+  }, [doc.kind, docKey, katex, unitAttr]);
 
   // PDF: 表示倍率（幅合わせ / 手動ズーム）を --total-scale-factor に反映する（文字の層も一緒に伸び縮みする）
   useEffect(() => {
@@ -560,50 +581,62 @@ export function Viewer(props: Props) {
     return () => document.removeEventListener("selectionchange", onChange);
   }, []);
 
-  // PowerPoint・PDF: スライド／ページの区切り（data-slide / data-page）
-  const unitAttr = doc.kind === "pdf" ? "page" : "slide";
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    },
+    [],
+  );
 
-  // PowerPoint・PDF: 画面の上 1/3 にあるスライド／ページを「いまのスライド／ページ」として一覧で示す
-  const onScroll = () => {
+  // PowerPoint・PDF・見出し目次: 画面の上 1/3 にある見出し・スライド・ページを「いまの位置」として示す
+  // 1 フレーム 1 回に間引き、要素配列のキャッシュ＋二分探索で長大な文書でも負荷を抑える
+  syncScrollRef.current = () => {
     const sc = scrollRef.current;
-    const body = bodyRef.current;
-    if (!sc || !body) return;
+    if (!sc) return;
     const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
     if (toc.length > 0) {
-      setCurrentHeading(Math.max(0, headingAtLine()));
+      setCurrentHeading(Math.max(0, headingAtLine(line)));
       // PDF はいまのページも示す
       if (doc.kind !== "pdf") return;
     }
-    if (slides.length === 0 && pages.length === 0) return;
-    let cur = 1;
-    for (const s of body.querySelectorAll<HTMLElement>(`section[data-${unitAttr}]`)) {
-      if (s.getBoundingClientRect().top > line) break;
-      cur = Number(s.dataset[unitAttr]);
-    }
-    setCurrentSlide(cur);
+    const units = unitElsRef.current;
+    if (units.length === 0) return;
+    const idx = lastAtOrAbove(units.length, (i) => units[i].el.getBoundingClientRect().top, line);
+    setCurrentSlide(idx >= 0 ? units[idx].no : units[0].no);
+  };
+
+  const onScroll = () => {
+    if (toc.length === 0 && unitElsRef.current.length === 0) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      syncScrollRef.current();
+    });
   };
 
   const goSlide = (no: number) => {
     const sc = scrollRef.current;
-    const s = bodyRef.current?.querySelector(`section[data-${unitAttr}="${no}"]`);
+    const s = unitElsRef.current.find((u) => u.no === no)?.el;
     if (!sc || !s) return;
     sc.scrollTo({ top: sc.scrollTop + s.getBoundingClientRect().top - sc.getBoundingClientRect().top - 12 });
   };
 
   /** 画面の上 1/3 にかかる最後の見出し（目次の項目番号。目次から移動した直後はその見出し）。見出しより前なら -1 */
-  const headingAtLine = (): number => {
+  const headingAtLine = (line?: number): number => {
     if (jumpedRef.current !== null) return jumpedRef.current;
-    const sc = scrollRef.current;
-    const body = bodyRef.current;
-    if (!sc || !body) return -1;
-    const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
-    const hs = headingElements(body);
-    return lastAtOrAbove(hs.length, (i) => topOf(hs[i]), line);
+    const hs = headingElsRef.current;
+    if (hs.length === 0) return -1;
+    const y = line ?? (scrollRef.current ? scrollRef.current.getBoundingClientRect().top + scrollRef.current.clientHeight / 3 : null);
+    if (y === null) return -1;
+    return lastAtOrAbove(hs.length, (i) => topOf(hs[i]), y);
   };
 
   const goHeading = (i: number) => {
     const sc = scrollRef.current;
-    const h = bodyRef.current && headingElements(bodyRef.current)[i];
+    const h = headingElsRef.current[i];
     if (!sc || !h) return;
     jumpedRef.current = i;
     setCurrentHeading(i);

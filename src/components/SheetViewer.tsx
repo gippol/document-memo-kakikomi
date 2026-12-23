@@ -1,7 +1,21 @@
-import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import type { NoteKind } from "../lib/noteMeta";
-import { colName, contains, expandMerges, formatRef, rangeQuote, rangeText, type CellRange, type Sheet, type SheetBook } from "../lib/sheet";
+import { colName, expandMerges, formatRef, rangeQuote, rangeText, type CellRange, type Sheet, type SheetBook } from "../lib/sheet";
+import {
+  buildRowOffsets,
+  buildSheetMeta,
+  colWidthCh,
+  computeRangeBox,
+  computeRowWindow,
+  estimateRowHeights,
+  rangeIntersectsWindow,
+  ROW_HEAD_CH,
+  type Box,
+  type RowWindow,
+  type SheetMeta,
+  type SheetMetrics,
+} from "../lib/sheetLayout";
 import { clampFloatPos, DOC_ZOOM_STEPS, stepZoom } from "../lib/viewerPrefs";
 import { ViewerBar } from "./ViewerBar";
 
@@ -42,25 +56,25 @@ interface Props {
   prefs?: ViewerPrefs;
 }
 
-const DEFAULT_COL_CH = 9;
-const ROW_HEAD_CH = 5;
-
-function colWidthCh(w: number | undefined): number {
-  if (w === undefined || !isFinite(w)) return DEFAULT_COL_CH;
-  return Math.min(60, Math.max(2, Math.round(w * 1.1)));
+interface GridProps {
+  tableRef: Ref<HTMLTableElement>;
+  sheet: Sheet;
+  meta: SheetMeta;
+  rStart: number;
+  rEnd: number;
+  topHeight: number;
+  bottomHeight: number;
 }
 
-/** 表本体。値が変わらない限り再描画しない（選択・ハイライトは上に重ねて描く） */
-const Grid = memo(function Grid({ sheet }: { sheet: Sheet }) {
+/** 表本体。可視範囲の行だけを描画し、値や表示窓が変わらない限り再描画しない（選択・ハイライトは上に重ねて描く） */
+const Grid = memo(function Grid({ tableRef, sheet, meta, rStart, rEnd, topHeight, bottomHeight }: GridProps) {
   const nCols = sheet.rows[0]?.length ?? 0;
-  const spans = new Map<string, CellRange>();
-  const covered = new Set<string>();
-  for (const m of sheet.merges) {
-    spans.set(`${m.r1},${m.c1}`, m);
-    for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) if (r !== m.r1 || c !== m.c1) covered.add(`${r},${c}`);
-  }
+  const { spans, covered, totalColCh } = meta;
+  const visibleRows: number[] = [];
+  for (let r = rStart; r <= rEnd; r++) visibleRows.push(r);
+
   return (
-    <table className="sheet-grid" style={{ width: `${ROW_HEAD_CH + sheet.colWidths.reduce<number>((s, w) => s + colWidthCh(w), 0)}ch` }}>
+    <table ref={tableRef} className="sheet-grid" style={{ width: `${ROW_HEAD_CH + totalColCh}ch` }}>
       <colgroup>
         <col style={{ width: `${ROW_HEAD_CH}ch` }} />
         {Array.from({ length: nCols }, (_, c) => (
@@ -78,44 +92,50 @@ const Grid = memo(function Grid({ sheet }: { sheet: Sheet }) {
         </tr>
       </thead>
       <tbody>
-        {sheet.rows.map((row, r) => (
-          <tr key={r}>
-            <th data-row={r}>{r + 1}</th>
-            {row.map((v, c) => {
-              const key = `${r},${c}`;
-              if (covered.has(key)) return null;
-              const span = spans.get(key);
-              const end = span ? span.c2 : c;
-              // Excel と同じく、右隣が空なら文字列ははみ出して表示する
-              const clip = v !== "" && end + 1 < nCols && (row[end + 1] !== "" || covered.has(`${r},${end + 1}`));
-              const t = sheet.types[r]?.[c] ?? " ";
-              return (
-                <td
-                  key={c}
-                  data-r={r}
-                  data-c={c}
-                  rowSpan={span ? span.r2 - span.r1 + 1 : undefined}
-                  colSpan={span ? span.c2 - span.c1 + 1 : undefined}
-                  className={`${clip || span ? "clip" : ""} ${t === "n" ? "num" : t === "b" || t === "e" ? "mid" : ""}`}
-                  title={v.length > 12 || v.includes("\n") ? v : undefined}
-                >
-                  {v}
-                </td>
-              );
-            })}
+        {topHeight > 0 && (
+          <tr aria-hidden="true" className="sheet-spacer">
+            <td colSpan={nCols + 1} style={{ height: topHeight }} />
           </tr>
-        ))}
+        )}
+        {visibleRows.map((r) => {
+          const row = sheet.rows[r];
+          return (
+            <tr key={r} data-r={r}>
+              <th data-row={r}>{r + 1}</th>
+              {row.map((v, c) => {
+                const key = `${r},${c}`;
+                if (covered.has(key)) return null;
+                const span = spans.get(key);
+                const end = span ? span.c2 : c;
+                // Excel と同じく、右隣が空なら文字列ははみ出して表示する
+                const clip = v !== "" && end + 1 < nCols && (row[end + 1] !== "" || covered.has(`${r},${end + 1}`));
+                const t = sheet.types[r]?.[c] ?? " ";
+                return (
+                  <td
+                    key={c}
+                    data-r={r}
+                    data-c={c}
+                    rowSpan={span ? span.r2 - span.r1 + 1 : undefined}
+                    colSpan={span ? span.c2 - span.c1 + 1 : undefined}
+                    className={`${clip || span ? "clip" : ""} ${t === "n" ? "num" : t === "b" || t === "e" ? "mid" : ""}`}
+                    title={v.length > 12 || v.includes("\n") ? v : undefined}
+                  >
+                    {v}
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })}
+        {bottomHeight > 0 && (
+          <tr aria-hidden="true" className="sheet-spacer">
+            <td colSpan={nCols + 1} style={{ height: bottomHeight }} />
+          </tr>
+        )}
       </tbody>
     </table>
   );
 });
-
-interface Box {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
 
 export function SheetViewer(props: Props) {
   const { ref, book, warnings, highlights, activeId, pending, prefs } = props;
@@ -124,13 +144,40 @@ export function SheetViewer(props: Props) {
   const [sheetName, setSheetName] = useState(book.sheets[0]?.name ?? "");
   const sheet = book.sheets.find((s) => s.name === sheetName) ?? book.sheets[0];
   const [sel, setSel] = useState<{ sheet: string; anchor: { r: number; c: number }; range: CellRange } | null>(null);
-  const [layoutTick, setLayoutTick] = useState(0);
+  const [resizeTick, setResizeTick] = useState(0);
+  const [rowWindowState, setRowWindowState] = useState<{ sheet: Sheet | null; win: RowWindow }>({
+    sheet: null,
+    win: { rStart: 0, rEnd: -1 },
+  });
+  const [metrics, setMetrics] = useState<SheetMetrics | null>(null);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const dragging = useRef(false);
   const pendingScroll = useRef<{ sheet: string; range: CellRange } | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const metricsRef = useRef<SheetMetrics | null>(null);
+  const rowHeightsRef = useRef<Float64Array>(new Float64Array(0));
+  const rowOffsetsRef = useRef<Float64Array>(new Float64Array(1));
+  const headerHeightRef = useRef(0);
+  const calibratedRef = useRef(false);
+  const layoutKeyRef = useRef<{ sheet: Sheet | null; zoomPct: number }>({ sheet: null, zoomPct: 100 });
   const cbRef = useRef(props);
   cbRef.current = props;
+
+  const meta = useMemo(() => (sheet ? buildSheetMeta(sheet) : null), [sheet]);
+  const initialHeights = useMemo(() => (meta ? estimateRowHeights(meta.rowLines, zoomPct) : new Float64Array(0)), [meta, zoomPct]);
+  const initialOffsets = useMemo(() => buildRowOffsets(initialHeights), [initialHeights]);
+
+  const nRows = sheet?.rows.length ?? 0;
+  const activeWindow = useMemo<RowWindow>(() => {
+    if (!sheet || !meta) return { rStart: 0, rEnd: -1 };
+    if (rowWindowState.sheet === sheet) return rowWindowState.win;
+    return computeRowWindow(nRows, initialOffsets, 0, 0, 0, meta.multiRowMerges);
+  }, [sheet, meta, nRows, rowWindowState, initialOffsets]);
+  const activeWindowRef = useRef(activeWindow);
+  activeWindowRef.current = activeWindow;
 
   // 資料が更新されてシートが消えたら先頭のシートへ
   useEffect(() => {
@@ -142,52 +189,25 @@ export function SheetViewer(props: Props) {
     setSel(null);
   }, [book]);
 
-  /** セル要素（結合セルの一部なら結合セル全体の要素） */
-  const cellEl = useCallback(
-    (r: number, c: number): HTMLElement | null => {
-      const table = wrapRef.current?.querySelector("table");
-      if (!table || !sheet) return null;
-      const m = sheet.merges.find((g) => contains(g, r, c));
-      const [rr, cc] = m ? [m.r1, m.c1] : [r, c];
-      return table.tBodies[0]?.rows[rr]?.querySelector<HTMLElement>(`td[data-c="${cc}"]`) ?? null;
-    },
-    [sheet],
-  );
-
-  const boxOf = useCallback(
-    (g: CellRange): Box | null => {
-      const wrap = wrapRef.current;
-      if (!wrap || !sheet || sheet.rows.length === 0) return null;
-      const maxR = sheet.rows.length - 1;
-      const maxC = (sheet.rows[0]?.length ?? 1) - 1;
-      if (g.r1 > maxR || g.c1 > maxC) return null;
-      const a = cellEl(g.r1, g.c1);
-      const b = cellEl(Math.min(g.r2, maxR), Math.min(g.c2, maxC));
-      if (!a || !b) return null;
-      const w = wrap.getBoundingClientRect();
-      const ra = a.getBoundingClientRect();
-      const rb = b.getBoundingClientRect();
-      const left = Math.min(ra.left, rb.left) - w.left;
-      const top = Math.min(ra.top, rb.top) - w.top;
-      return { left, top, width: Math.max(ra.right, rb.right) - w.left - left, height: Math.max(ra.bottom, rb.bottom) - w.top - top };
-    },
-    [cellEl, sheet],
-  );
-
   const scrollTo = useCallback(
-    (g: CellRange) => {
+    (g: CellRange, m: SheetMetrics | null = metricsRef.current) => {
       const sc = scrollRef.current;
-      const box = boxOf(g);
-      if (!sc || !box) return;
+      if (!sc || !sheet) return;
+      const box = computeRangeBox(g, sheet, m);
+      if (!box) return;
       sc.scrollTo({ top: Math.max(0, box.top - sc.clientHeight / 3), left: Math.max(0, box.left - sc.clientWidth / 4), behavior: "smooth" });
     },
-    [boxOf],
+    [sheet],
   );
 
   useImperativeHandle(ref, () => ({
     scrollToRange(name, range) {
       if (name !== sheet?.name) {
         pendingScroll.current = { sheet: name, range };
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = 0;
+          scrollRef.current.scrollLeft = 0;
+        }
         setSheetName(name);
       } else scrollTo(range);
     },
@@ -199,20 +219,165 @@ export function SheetViewer(props: Props) {
     },
   }));
 
-  // 表の描画後・サイズ変更・ズーム変更時に、重ねて描く枠の位置を計算し直す
+  // 表の描画後・表示窓移動・サイズ変更・ズーム変更時に、列位置と可視行の実測位置だけを取得する
+  // （選択やハイライト切替のたびに getBoundingClientRect を呼ばない）
   useLayoutEffect(() => {
-    setLayoutTick((t) => t + 1);
-    const p = pendingScroll.current;
-    if (p && p.sheet === sheet?.name) {
-      pendingScroll.current = null;
-      scrollTo(p.range);
+    const wrap = wrapRef.current;
+    const table = tableRef.current;
+    const sc = scrollRef.current;
+    if (!wrap || !table || !sheet || !meta) return;
+
+    if (layoutKeyRef.current.sheet !== sheet || layoutKeyRef.current.zoomPct !== zoomPct) {
+      rowHeightsRef.current = new Float64Array(initialHeights);
+      rowOffsetsRef.current = initialOffsets;
+      calibratedRef.current = false;
+      layoutKeyRef.current = { sheet, zoomPct };
     }
-    const table = wrapRef.current?.querySelector("table");
-    if (!table) return;
-    const ro = new ResizeObserver(() => setLayoutTick((t) => t + 1));
-    ro.observe(table);
+    const oldTopHeight = activeWindow.rStart > 0 ? rowOffsetsRef.current[activeWindow.rStart] : 0;
+
+    const wrapRect = wrap.getBoundingClientRect();
+    const nCols = sheet.rows[0]?.length ?? 0;
+    const colLeft = new Float64Array(nCols);
+    const colRight = new Float64Array(nCols);
+    const headerHeight = table.tHead ? table.tHead.getBoundingClientRect().height : 0;
+    const ths = table.tHead?.querySelectorAll<HTMLElement>("th[data-col]");
+    if (ths) {
+      for (const th of ths) {
+        const c = Number(th.dataset.col);
+        if (c >= 0 && c < nCols) {
+          const r = th.getBoundingClientRect();
+          colLeft[c] = r.left - wrapRect.left;
+          colRight[c] = r.right - wrapRect.left;
+        }
+      }
+    }
+
+    const rowTop = new Map<number, number>();
+    const rowBottom = new Map<number, number>();
+    const tbody = table.tBodies[0];
+    let heightsChanged = false;
+    const measured: { r: number; h: number }[] = [];
+    if (tbody) {
+      for (const tr of tbody.rows) {
+        const attr = tr.dataset.r;
+        if (attr === undefined) continue;
+        const r = Number(attr);
+        const rect = tr.getBoundingClientRect();
+        rowTop.set(r, rect.top - wrapRect.top);
+        rowBottom.set(r, rect.bottom - wrapRect.top);
+        if (rect.height > 0) measured.push({ r, h: rect.height });
+      }
+    }
+
+    // 初回に実測した 1 行セルの高さで全行の見積もりを較正する
+    if (!calibratedRef.current && measured.length > 0) {
+      const sample = measured.find((m) => meta.rowLines[m.r] === 1);
+      if (sample) {
+        rowHeightsRef.current = estimateRowHeights(meta.rowLines, zoomPct, sample.h);
+        calibratedRef.current = true;
+        heightsChanged = true;
+      }
+    }
+    for (const m of measured) {
+      if (Math.abs(rowHeightsRef.current[m.r] - m.h) > 0.5) {
+        rowHeightsRef.current[m.r] = m.h;
+        heightsChanged = true;
+      }
+    }
+    if (heightsChanged) {
+      rowOffsetsRef.current = buildRowOffsets(rowHeightsRef.current);
+      // ズーム変更などで描画窓より上の行高さが較正された場合、次フレームの topHeight 変化分だけ
+      // 実測座標とスクロール位置を補正してガタつきと 1 フレームのズレを防ぐ
+      const newTopHeight = activeWindow.rStart > 0 ? rowOffsetsRef.current[activeWindow.rStart] : 0;
+      const delta = newTopHeight - oldTopHeight;
+      if (delta !== 0) {
+        for (const [r, top] of rowTop) rowTop.set(r, top + delta);
+        for (const [r, bottom] of rowBottom) rowBottom.set(r, bottom + delta);
+        if (sc) sc.scrollTop = Math.max(0, sc.scrollTop + delta);
+      }
+    }
+
+    headerHeightRef.current = headerHeight;
+    const fresh: SheetMetrics = {
+      sheet,
+      zoomPct,
+      headerHeight,
+      colLeft,
+      colRight,
+      rowTop,
+      rowBottom,
+      rowOffsets: rowOffsetsRef.current,
+    };
+    metricsRef.current = fresh;
+    setMetrics(fresh);
+
+    const p = pendingScroll.current;
+    if (p && p.sheet === sheet.name) {
+      pendingScroll.current = null;
+      scrollTo(p.range, fresh);
+    } else if (sc) {
+      const nextWin = computeRowWindow(
+        sheet.rows.length,
+        rowOffsetsRef.current,
+        sc.scrollTop,
+        sc.clientHeight,
+        headerHeight,
+        meta.multiRowMerges,
+        activeWindowRef.current,
+      );
+      if (nextWin.rStart !== activeWindowRef.current.rStart || nextWin.rEnd !== activeWindowRef.current.rEnd) {
+        setRowWindowState({ sheet, win: nextWin });
+      }
+    }
+  }, [sheet, meta, zoomPct, initialHeights, initialOffsets, activeWindow.rStart, activeWindow.rEnd, resizeTick, scrollTo]);
+
+  // 表や表示枠のリサイズを検知してレイアウトを再計測する
+  useEffect(() => {
+    const table = tableRef.current;
+    const sc = scrollRef.current;
+    if (!table && !sc) return;
+    const ro = new ResizeObserver(() => setResizeTick((t) => t + 1));
+    if (table) ro.observe(table);
+    if (sc) ro.observe(sc);
     return () => ro.disconnect();
-  }, [sheet, scrollTo, zoomPct]);
+  }, [sheet]);
+
+  // スクロール時の表示窓更新を requestAnimationFrame で 1 フレーム 1 回に間引く
+  const syncWindowRef = useRef<() => void>(() => {});
+  syncWindowRef.current = () => {
+    const sc = scrollRef.current;
+    if (!sc || !sheet || !meta) return;
+    const next = computeRowWindow(
+      sheet.rows.length,
+      rowOffsetsRef.current,
+      sc.scrollTop,
+      sc.clientHeight,
+      headerHeightRef.current,
+      meta.multiRowMerges,
+      activeWindowRef.current,
+    );
+    if (next.rStart !== activeWindowRef.current.rStart || next.rEnd !== activeWindowRef.current.rEnd) {
+      setRowWindowState({ sheet, win: next });
+    }
+  };
+
+  const onScroll = () => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      syncWindowRef.current();
+    });
+  };
+
+  useEffect(
+    () => () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    },
+    [],
+  );
 
   // 選択範囲を親へ通知
   useEffect(() => {
@@ -229,10 +394,31 @@ export function SheetViewer(props: Props) {
     return () => document.removeEventListener("mouseup", up);
   }, []);
 
-  if (!sheet) return <div className={`flex h-full items-center justify-center bg-paper text-ink-dim ${paperTone === "dark" ? "paper-dark" : ""}`}>-- 表示できるシートがありません --</div>;
+  const counts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const h of highlights) map.set(h.sheet, (map.get(h.sheet) ?? 0) + 1);
+    return map;
+  }, [highlights]);
 
-  const nRows = sheet.rows.length;
+  // 表示中の行範囲に重なるハイライトだけを O(1) 座標計算で描く
+  const boxes = useMemo(() => {
+    if (!sheet || !metrics || metrics.sheet !== sheet) return [];
+    return highlights
+      .filter((h) => h.sheet === sheet.name && rangeIntersectsWindow(h.range, activeWindow))
+      .map((h) => ({ h, box: computeRangeBox(h.range, sheet, metrics) }))
+      .filter((x): x is { h: CellHighlight; box: Box } => x.box !== null)
+      // 大きい範囲を下に、小さい範囲・アクティブを上に
+      .sort((a, b) => (a.h.id === activeId ? 1 : 0) - (b.h.id === activeId ? 1 : 0) || b.box.width * b.box.height - a.box.width * a.box.height);
+  }, [highlights, sheet, metrics, activeWindow, activeId]);
+
+  if (!sheet || !meta) {
+    return <div className={`flex h-full items-center justify-center bg-paper text-ink-dim ${paperTone === "dark" ? "paper-dark" : ""}`}>-- 表示できるシートがありません --</div>;
+  }
+
   const nCols = sheet.rows[0]?.length ?? 0;
+  const activeOffsets = metrics && metrics.sheet === sheet && metrics.zoomPct === zoomPct ? metrics.rowOffsets : initialOffsets;
+  const topHeight = activeWindow.rStart > 0 ? activeOffsets[activeWindow.rStart] : 0;
+  const bottomHeight = activeWindow.rEnd >= 0 && activeWindow.rEnd < nRows - 1 ? Math.max(0, activeOffsets[nRows] - activeOffsets[activeWindow.rEnd + 1]) : 0;
 
   /** マウス位置の要素から、選択の起点・終点にするセル範囲を求める */
   const targetOf = (el: Element): CellRange | null => {
@@ -262,18 +448,8 @@ export function SheetViewer(props: Props) {
     setSel({ sheet: sheet.name, anchor: from, range: g });
   };
 
-  const counts = new Map<string, number>();
-  for (const h of highlights) counts.set(h.sheet, (counts.get(h.sheet) ?? 0) + 1);
-
-  void layoutTick; // 枠の位置は描画のたびに DOM から求める
-  const boxes = highlights
-    .filter((h) => h.sheet === sheet.name)
-    .map((h) => ({ h, box: boxOf(h.range) }))
-    .filter((x): x is { h: CellHighlight; box: Box } => x.box !== null)
-    // 大きい範囲を下に、小さい範囲・アクティブを上に
-    .sort((a, b) => (a.h.id === activeId ? 1 : 0) - (b.h.id === activeId ? 1 : 0) || b.box.width * b.box.height - a.box.width * a.box.height);
-  const pendBox = pending && pending.sheet === sheet.name ? boxOf(pending.range) : null;
-  const selBox = sel && sel.sheet === sheet.name ? boxOf(sel.range) : null;
+  const pendBox = pending && pending.sheet === sheet.name ? computeRangeBox(pending.range, sheet, metrics) : null;
+  const selBox = sel && sel.sheet === sheet.name ? computeRangeBox(sel.range, sheet, metrics) : null;
   const style = (b: Box) => ({ top: b.top, left: b.left, width: b.width, height: b.height });
   const floatStyle = (() => {
     if (!selBox) return null;
@@ -317,6 +493,10 @@ export function SheetViewer(props: Props) {
             onClick={() => {
               setSheetName(s.name);
               setSel(null);
+              if (scrollRef.current) {
+                scrollRef.current.scrollTop = 0;
+                scrollRef.current.scrollLeft = 0;
+              }
             }}
             className={`shrink-0 border border-b-0 px-3 py-0.5 ${s.name === sheet.name ? "border-rule bg-paper text-ink" : "border-transparent text-ink-dim hover:text-ink"}`}
           >
@@ -340,6 +520,7 @@ export function SheetViewer(props: Props) {
         ref={scrollRef}
         tabIndex={0}
         className="relative min-h-0 flex-1 overflow-auto outline-none"
+        onScroll={onScroll}
         onKeyDown={(e) => {
           if (e.key === "Escape") setSel(null);
           if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && sel) {
@@ -369,7 +550,15 @@ export function SheetViewer(props: Props) {
             if (t) select(sel.anchor, t);
           }}
         >
-          <Grid sheet={sheet} />
+          <Grid
+            tableRef={tableRef}
+            sheet={sheet}
+            meta={meta}
+            rStart={activeWindow.rStart}
+            rEnd={activeWindow.rEnd}
+            topHeight={topHeight}
+            bottomHeight={bottomHeight}
+          />
           {boxes.map(({ h, box }) => (
             <div key={h.id} className={`cell-mark kind-${h.kind} ${h.hidden ? "sheet-hidden" : h.id === activeId ? "active" : h.stale ? "stale" : ""}`} style={style(box)} />
           ))}

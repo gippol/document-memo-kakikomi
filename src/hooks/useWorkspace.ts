@@ -30,6 +30,8 @@ export function pickInitialDoc(
 interface Options {
   /** 別の資料を開く直前（選択・下書きなど、資料に結びついた画面の状態を消す） */
   onBeforeOpen(): void;
+  /** ノートファイルをディスクへ書き込めたとき */
+  onNotesWritten?(path: string, json: string): void;
 }
 
 /** 資料一覧の再読み込みが必要な変更か（資料・ノートファイル・拡張子の無いもの＝フォルダ） */
@@ -41,12 +43,14 @@ const TREE_CHANGE = /\.(md|markdown|docx|pptx|xlsx|xlsm|xls|pdf|notes\.json)$/i;
  * - フォルダ直下の設定ファイルを読む
  * - 外部での変更（資料・ノートファイル・設定ファイル・フォルダ構成）を検知して読み込み直す
  */
-export function useWorkspace({ onBeforeOpen }: Options) {
+export function useWorkspace({ onBeforeOpen, onNotesWritten }: Options) {
   const [root, setRoot] = useState<string | null>(null);
   const [docs, setDocs] = useState<DocEntry[]>([]);
   /** 対応する資料が見つからないノートファイル */
   const [orphans, setOrphans] = useState<OrphanNotes[]>([]);
   const [currentPath, setCurrentPath] = useState<string | null>(null);
+  /** 読み込み中の資料の相対パス（完了・失敗・切替で null） */
+  const [loadingPath, setLoadingPath] = useState<string | null>(null);
   const [doc, setDoc] = useState<LoadedDoc | null>(null);
   /** 描画後の表示テキスト（アンカーの基準。Markdown・Word・PowerPoint） */
   const [docText, setDocText] = useState<string | null>(null);
@@ -70,6 +74,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const configRef = useRef<FolderConfig>(DEFAULT_CONFIG);
   const onBeforeOpenRef = useRef(onBeforeOpen);
   onBeforeOpenRef.current = onBeforeOpen;
+  const onNotesWrittenRef = useRef(onNotesWritten);
+  onNotesWrittenRef.current = onNotesWritten;
   const openSeq = useRef(0);
   const folderSeq = useRef(0);
   const configSeq = useRef(0);
@@ -81,7 +87,10 @@ export function useWorkspace({ onBeforeOpen }: Options) {
   const notes = useNotesStore({
     rootRef,
     pathRef,
-    onWritten: (path) => setDocs((ds) => ds.map((d) => (d.path === path && !d.hasNotes ? { ...d, hasNotes: true } : d))),
+    onWritten: (path, json) => {
+      setDocs((ds) => ds.map((d) => (d.path === path && !d.hasNotes ? { ...d, hasNotes: true } : d)));
+      onNotesWrittenRef.current?.(path, json);
+    },
   });
   const { loadNotes, flushSave, reset: resetNotes, onExternalChange: onNotesChanged } = notes;
 
@@ -121,10 +130,11 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         clearTimeout(docReloadTimer.current);
         docReloadTimer.current = null;
       }
-      await flushSave();
-      if (seq !== openSeq.current || rootRef.current !== r) return;
-      onBeforeOpenRef.current();
+      setLoadingPath(path);
       try {
+        await flushSave();
+        if (seq !== openSeq.current || rootRef.current !== r) return;
+        onBeforeOpenRef.current();
         const content = await loadDocument(r, path, docOptions());
         if (seq !== openSeq.current || rootRef.current !== r) {
           disposeDoc(content);
@@ -155,6 +165,8 @@ export function useWorkspace({ onBeforeOpen }: Options) {
         lsSet(LS_KEYS.lastDoc(r), path);
       } catch (e) {
         if (seq === openSeq.current && rootRef.current === r) setError(errMsg(e));
+      } finally {
+        if (seq === openSeq.current && rootRef.current === r) setLoadingPath(null);
       }
     },
     [flushSave, loadNotes, resetNotes],
@@ -202,6 +214,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
       const fSeq = ++folderSeq.current;
       ++openSeq.current;
       ++reloadSeq.current;
+      setLoadingPath(null);
       if (docReloadTimer.current) {
         clearTimeout(docReloadTimer.current);
         docReloadTimer.current = null;
@@ -417,6 +430,7 @@ export function useWorkspace({ onBeforeOpen }: Options) {
     docs,
     orphans,
     currentPath,
+    loadingPath,
     pathRef,
     doc,
     docText,

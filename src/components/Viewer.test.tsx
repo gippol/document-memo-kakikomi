@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import { loadKatex } from "../lib/katex";
 import type { HeadingSpan } from "../lib/place";
@@ -185,5 +185,79 @@ describe("resolveRelativeImage", () => {
     expect(el.querySelector("img")).toBeNull();
     expect(el.querySelector(".remote-img")?.getAttribute("data-label")).toContain("フォルダ外の画像");
     expect(getText()).toBe("前  後");
+  });
+});
+
+describe("Viewer スクロール最適化 (rAF 間引き・要素キャッシュ)", () => {
+  it("連続 scroll イベントを requestAnimationFrame で 1 フレーム 1 回に間引き、キャッシュした見出し要素で現在位置を更新する", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    let nextRafId = 0;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return ++nextRafId;
+    });
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    try {
+      const { el } = renderMarkdown("# 第1章\n\n本文1\n\n# 第2章\n\n本文2\n\n# 第3章\n\n本文3");
+      const sc = el.querySelector<HTMLDivElement>(".overflow-auto.bg-paper")!;
+      const body = el.querySelector<HTMLDivElement>(".doc-markdown")!;
+      const headings = [...body.querySelectorAll<HTMLElement>("h1")];
+      expect(headings).toHaveLength(3);
+
+      // 見出し位置をモック（第2章が画面上 1/3 より上、第3章は下）
+      vi.spyOn(sc, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) });
+      Object.defineProperty(sc, "clientHeight", { value: 600, configurable: true });
+      const tops = [-400, 100, 500];
+      headings.forEach((h, i) => {
+        vi.spyOn(h, "getBoundingClientRect").mockReturnValue({ top: tops[i], bottom: tops[i] + 30, left: 0, right: 200, width: 200, height: 30, x: 0, y: tops[i], toJSON: () => ({}) });
+      });
+
+      const qsaSpy = vi.spyOn(body, "querySelectorAll");
+
+      // 同じフレーム内で複数回 scroll が発火しても rAF は 1 回しか予約されない
+      act(() => {
+        sc.dispatchEvent(new Event("scroll"));
+        sc.dispatchEvent(new Event("scroll"));
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      // まだフレーム前なので同期更新されない
+      expect(el.textContent).toContain("§ 第1章");
+
+      // フレーム発火で現在見出しが更新され、querySelectorAll は呼ばれない（キャッシュ参照）
+      act(() => {
+        const cb = rafQueue.shift();
+        cb?.(16);
+      });
+      expect(el.textContent).toContain("§ 第2章");
+      expect(qsaSpy).not.toHaveBeenCalled();
+
+      // 予約中の rAF が残ったままアンマウントされたら cancelAnimationFrame で掃除される
+      act(() => {
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+      act(() => root!.unmount());
+      root = null;
+      expect(cancelSpy).toHaveBeenCalledWith(2);
+    } finally {
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it("見出しもスライド／ページも無い文書ではスクロール時に rAF を予約しない", () => {
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame");
+    try {
+      const { el } = renderMarkdown("見出しのない本文だけ");
+      const sc = el.querySelector<HTMLDivElement>(".overflow-auto.bg-paper")!;
+      act(() => {
+        sc.dispatchEvent(new Event("scroll"));
+      });
+      expect(rafSpy).not.toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });

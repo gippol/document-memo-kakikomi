@@ -66,6 +66,7 @@ export default function App() {
     docs,
     orphans,
     currentPath,
+    loadingPath,
     pathRef,
     doc,
     docText,
@@ -95,6 +96,7 @@ export default function App() {
       jump.cancel();
       undo.dismissToast();
     },
+    onNotesWritten: (path, json) => due.syncEntry(path, json),
   });
   const {
     notesFile,
@@ -127,7 +129,7 @@ export default function App() {
     if (supersedeFor && !supersedeNote) setSupersedeFor(null);
   }, [supersedeFor, supersedeNote]);
   const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || Boolean(supersedeFor && supersedeNote), currentPath, notesFile);
-  const due = useDueNotice(root);
+  const due = useDueNotice(root, currentPath, notesFile);
 
   // ---------- アンカー解決 ----------
 
@@ -146,9 +148,11 @@ export default function App() {
 
   /** 表示テキストができて、アンカーを作れる・解決できる */
   const docReady = !!doc && (doc.kind === "xlsx" || docText !== null);
-  const canEdit = docReady && !notesError && !notesLoading;
+  const canEdit = docReady && !loadingPath && !notesError && !notesLoading;
   const docReadyRef = useRef(docReady);
   docReadyRef.current = docReady;
+  const loadingPathRef = useRef(loadingPath);
+  loadingPathRef.current = loadingPath;
   const authorRef = useRef(author);
   authorRef.current = author;
 
@@ -260,8 +264,12 @@ export default function App() {
   const setDoneFromBoard = async (item: BoardItem, done: boolean): Promise<string | null> => {
     const now = new Date().toISOString();
     const by = authorRef.current;
-    if (item.docPath !== pathRef.current) return folderNotes.setDoneInFile(item, done, now, by);
-    if (!docReadyRef.current || notesErrorRef.current || notesLoadingRef.current) return "この資料のノートは今は編集できません";
+    if (item.docPath !== pathRef.current) {
+      const err = await folderNotes.setDoneInFile(item, done, now, by);
+      if (!err) void due.refresh();
+      return err;
+    }
+    if (!docReadyRef.current || loadingPathRef.current || notesErrorRef.current || notesLoadingRef.current) return "この資料のノートは今は編集できません";
     updateNotes((f) => setNoteDone(f, item.note.id, done, now, by).file);
     return null;
   };
@@ -273,7 +281,8 @@ export default function App() {
   const gradeCard = async (item: FolderNote, review: Review): Promise<string | null> => {
     if (item.docPath !== pathRef.current) return folderNotes.setReviewInFile(item, review);
     const live = notesRef.current;
-    if (!docReadyRef.current || notesErrorRef.current || notesLoadingRef.current || !live) return "この資料のノートは今は編集できません";
+    if (!docReadyRef.current || loadingPathRef.current || notesErrorRef.current || notesLoadingRef.current || !live)
+      return "この資料のノートは今は編集できません";
     if (!setNoteReview(live, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
     updateNotes((f) => setNoteReview(f, item.note.id, review).file);
     return null;
@@ -431,7 +440,6 @@ export default function App() {
         onShowBoard={() => {
           setBoardTab("tasks");
           setBoardOpen(true);
-          due.dismiss();
         }}
         onDismissDue={due.dismiss}
         conflictNotice={conflictNotice}
@@ -463,7 +471,7 @@ export default function App() {
         )}
 
         <div ref={splitRef} className={`flex min-h-0 min-w-0 flex-1 ${layout === "side" ? "flex-row" : "flex-col"}`}>
-          <main className="min-h-0 min-w-0 flex-1">
+          <main className="relative isolate min-h-0 min-w-0 flex-1" aria-busy={Boolean(loadingPath)}>
             {doc && currentPath && doc.kind === "xlsx" ? (
               <SheetViewer
                 key={currentPath}
@@ -493,8 +501,22 @@ export default function App() {
                 onClickOffset={onClickOffset}
                 prefs={viewerPrefs}
               />
-            ) : (
+            ) : !loadingPath ? (
               <div className="flex h-full items-center justify-center text-dim">-- 左の一覧から資料を選択 --</div>
+            ) : null}
+            {loadingPath && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="absolute inset-0 z-30 flex items-center justify-center bg-bg/80 backdrop-blur-[1px]"
+              >
+                <div className="max-w-[80%] border border-line bg-panel px-4 py-2.5 text-center shadow-[0_4px_14px_rgba(0,0,0,0.4)]">
+                  <div className="text-bright">読み込み中...</div>
+                  <div className="mt-1 truncate text-xs text-dim" title={loadingPath}>
+                    {loadingPath}
+                  </div>
+                </div>
+              </div>
             )}
           </main>
 
