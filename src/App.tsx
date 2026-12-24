@@ -1,44 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { AppDialogs } from "./components/AppDialogs";
 import { AppFooter, type DocSelection } from "./components/AppFooter";
 import { AppHeader } from "./components/AppHeader";
 import { AuthorSetting } from "./components/AuthorSetting";
 import { Banners } from "./components/Banners";
 import { CloseConfirmDialog } from "./components/CloseConfirmDialog";
 import { FileTree } from "./components/FileTree";
-import { FolderBoard, type BoardTab, type PickSupersede } from "./components/FolderBoard";
-import { ReviewDialog } from "./components/ReviewDialog";
-import { type ExportMode, MinutesDialog } from "./components/MinutesDialog";
-import { NotesPanel, type NoteTarget, type NoteView } from "./components/NotesPanel";
+import type { BoardTab } from "./components/FolderBoard";
+import type { ExportMode } from "./components/MinutesDialog";
+import { NotesPanel } from "./components/NotesPanel";
 import { OrphanNotes } from "./components/OrphanNotes";
 import { SheetViewer, type SheetViewerHandle } from "./components/SheetViewer";
-import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog";
 import { Viewer, type ViewerHandle } from "./components/Viewer";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { useAuthor } from "./hooks/useAuthor";
 import { useCloseGuard } from "./hooks/useCloseGuard";
-import { noteLabel, useDeleteUndo } from "./hooks/useDeleteUndo";
 import { useDueNotice } from "./hooks/useDueNotice";
 import { useFolderNotes } from "./hooks/useFolderNotes";
+import { useNoteActions, type Draft } from "./hooks/useNoteActions";
 import { useNoteList } from "./hooks/useNoteList";
-import { usePaneLayout, PANE_MIN } from "./hooks/usePaneLayout";
-import { usePendingJump } from "./hooks/usePendingJump";
+import { PANE_MIN, usePaneLayout } from "./hooks/usePaneLayout";
 import { useRedSheet } from "./hooks/useRedSheet";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useViewerPrefs } from "./hooks/useViewerPrefs";
 import { useWorkspace } from "./hooks/useWorkspace";
-import { createAnchor } from "./lib/anchor";
-import { setNoteDone, type BoardItem, type FolderNote } from "./lib/board";
-import { setNoteReview, type Review } from "./lib/review";
-import { fieldsOf, fieldsPatch, hasTask, sameFields, type NoteFields } from "./lib/noteMeta";
 import { buildNoteViews, cellHighlights as toCellHighlights, summarizeStale, textHighlights } from "./lib/noteViews";
-import { type Anchor, nextNoteId, withFields } from "./lib/notesFile";
-import { createPlaceAnchor, placeOptions, type PlaceOption } from "./lib/place";
-import { sessionOf } from "./lib/session";
-import { createCellAnchor } from "./lib/sheet";
-import { supersedesOf } from "./lib/supersede";
-
-/** 書きかけのノート。選択範囲に付けるか、全体メモ（付け先の選択肢つき） */
-type Draft = DocSelection | { kind: "place"; quote: ""; places: PlaceOption[] };
 
 export default function App() {
   const [selection, setSelection] = useState<DocSelection | null>(null);
@@ -87,32 +73,18 @@ export default function App() {
     removeRecentFolder,
     onTextReady,
   } = useWorkspace({
-    // 資料を開く直前に呼ばれる（描画の後なので、下で作る list・jump・undo を使える）
+    // 資料を開く直前に呼ばれる（描画の後なので、下で作る list・actions を使える）
     onBeforeOpen: () => {
       setDraft(null);
       setSelection(null);
       setSupersedeFor(null);
       list.reset();
-      jump.cancel();
-      undo.dismissToast();
+      actions.cancelJump();
+      actions.undo.dismissToast();
     },
     onNotesWritten: (path, json) => due.syncEntry(path, json),
   });
-  const {
-    notesFile,
-    notesRef,
-    notesError,
-    notesErrorRef,
-    notesLoading,
-    notesLoadingRef,
-    saveState,
-    saveError,
-    saveErrorRef,
-    conflictNotice,
-    conflictNoticeRef,
-    flushSave,
-    updateNotes,
-  } = notes;
+  const { notesFile, notesError, saveState, saveError, saveErrorRef, conflictNotice, conflictNoticeRef, flushSave } = notes;
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const closeGuard = useCloseGuard({
@@ -124,11 +96,8 @@ export default function App() {
     }),
   });
   const { author, setting: authorSetting, gitName, setSetting: setAuthorSetting } = useAuthor(root);
-  const supersedeNote = supersedeFor ? notesFile?.notes.find((n) => n.id === supersedeFor) : undefined;
-  useEffect(() => {
-    if (supersedeFor && !supersedeNote) setSupersedeFor(null);
-  }, [supersedeFor, supersedeNote]);
-  const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || Boolean(supersedeFor && supersedeNote), currentPath, notesFile);
+  const hasSupersedeNote = Boolean(supersedeFor && notesFile?.notes.some((n) => n.id === supersedeFor));
+  const folderNotes = useFolderNotes(root, boardOpen || reviewOpen || hasSupersedeNote, currentPath, notesFile);
   const due = useDueNotice(root, currentPath, notesFile);
 
   // ---------- アンカー解決 ----------
@@ -139,231 +108,41 @@ export default function App() {
   );
   const list = useNoteList(views);
   const sheet = useRedSheet(currentPath);
-  const { activeId, setActiveId, focus } = list;
   const highlights = useMemo(() => textHighlights(views, sheet.isHidden), [views, sheet.isHidden]);
   const cellHighlights = useMemo(() => toCellHighlights(views, sheet.isHidden), [views, sheet.isHidden]);
   const staleSummary = useMemo(() => summarizeStale(views), [views]);
 
-  // ---------- 操作 ----------
+  // ---------- ノート操作 ----------
 
-  /** 表示テキストができて、アンカーを作れる・解決できる */
-  const docReady = !!doc && (doc.kind === "xlsx" || docText !== null);
-  const canEdit = docReady && !loadingPath && !notesError && !notesLoading;
-  const docReadyRef = useRef(docReady);
-  docReadyRef.current = docReady;
-  const loadingPathRef = useRef(loadingPath);
-  loadingPathRef.current = loadingPath;
-  const authorRef = useRef(author);
-  authorRef.current = author;
-
-  const clearSelection = () => {
-    window.getSelection()?.removeAllRanges();
-    sheetRef.current?.clearSelection();
-  };
-
-  /** 現在の資料の範囲からアンカーを作る */
-  const makeAnchor = (t: NoteTarget): Anchor | null => {
-    if (!doc || t.kind === "point" || t.kind === "sheet" || t.kind === "slide" || t.kind === "page") return null;
-    if (t.kind === "cell") {
-      const sheet = doc.kind === "xlsx" ? doc.book.sheets.find((s) => s.name === t.sheet) : undefined;
-      return sheet ? createCellAnchor(sheet, t.range, doc.sha256) : null;
-    }
-    if (docText === null || doc.kind === "xlsx") return null;
-    return createAnchor(docText, t.start, t.end, doc.sha256, viewerRef.current?.locate(t.start, t.end));
-  };
-
-  const startDraft = useCallback(() => {
-    if (!selection || !canEdit) return;
-    setDraft(selection);
-    setActiveId(null);
-    clearSelection();
-  }, [selection, canEdit, setActiveId]);
-
-  /** 全体メモを書き始める。付け先は資料全体か、いま見ている場所（スライド・ページ・シート・見出しの節） */
-  const startPlaceDraft = useCallback(() => {
-    if (!doc || !canEdit) return;
-    const sheet = doc.kind === "xlsx" ? sheetRef.current?.currentSheet() : null;
-    const here: PlaceOption[] = sheet ? [{ scope: "sheet", sheet }] : (viewerRef.current?.currentPlaces() ?? []);
-    setDraft({ kind: "place", quote: "", places: placeOptions(here) });
-    setActiveId(null);
-    clearSelection();
-  }, [doc, canEdit, setActiveId]);
-
-  const saveDraft = (fields: NoteFields, place?: PlaceOption) => {
-    if (!draft || !doc || !canEdit) return;
-    const anchor = draft.kind === "place" ? createPlaceAnchor(place ?? { scope: "doc" }, doc.sha256) : makeAnchor(draft);
-    if (!anchor) return;
-    const now = new Date().toISOString();
-    let newId = "";
-    const ok = updateNotes((f) => {
-      newId = nextNoteId(f.notes, f.invalid);
-      return { ...f, notes: [...f.notes, { id: newId, ...fieldsPatch(fields), author, createdAt: now, updatedAt: now, anchor }] };
-    });
-    if (!ok || !newId) return;
-    setDraft(null);
-    setActiveId(newId);
-    // 追加したノートが絞り込み・検索で隠れないようにする（回は今日の回に切り替える）
-    list.unhide({ id: newId, ...fieldsPatch(fields), author, createdAt: now, anchor }, sessionOf({ createdAt: now }));
-  };
-
-  const updateFields = (id: string, fields: NoteFields) =>
-    updateNotes((f) => ({
-      ...f,
-      notes: f.notes.map((n) =>
-        n.id === id && !sameFields(fieldsOf(n), fields) ? withFields(n, fields, new Date().toISOString(), author) : n,
-      ),
-    }));
-
-  /** 宿題の完了・質問の回答済み・リスクの解消を切り替える */
-  const toggleDone = (id: string) =>
-    updateNotes((f) => ({
-      ...f,
-      notes: f.notes.map((n) => {
-        if (n.id !== id || !n.kind || !hasTask(n.kind)) return n;
-        return withFields(n, { ...fieldsOf(n), done: !n.done }, new Date().toISOString(), author);
-      }),
-    }));
-
-  const undo = useDeleteUndo({ root, currentPath, canEdit, updateNotes, onRestored: focus });
-
-  const deleteNote = (id: string) => {
-    undo.deleteNote(id);
-    if (activeId === id) setActiveId(null);
-  };
-
-  /** 資料上の位置へスクロールする */
-  const scrollTo = (t: NoteTarget) => {
-    if (t.kind === "text") viewerRef.current?.scrollToRange(t.start, t.end);
-    else if (t.kind === "point") viewerRef.current?.scrollToRange(t.start, t.start + 1);
-    else if (t.kind === "slide") viewerRef.current?.scrollToUnit(t.slide);
-    else if (t.kind === "page") viewerRef.current?.scrollToUnit(t.page);
-    else if (t.kind === "sheet") sheetRef.current?.scrollToRange(t.sheet, { r1: 0, c1: 0, r2: 0, c2: 0 });
-    else sheetRef.current?.scrollToRange(t.sheet, t.range);
-  };
-
-  /** ノートを選び、資料の該当箇所へ移動する（資料から見つからないノートは一覧で選ぶだけ） */
-  const jumpTo = (v: NoteView) => {
-    focus(v.note);
-    if (v.target) scrollTo(v.target);
-  };
-
-  const jump = usePendingJump({ currentPath, ready: docReady, views, onArrive: jumpTo });
-
-  /** ボードの項目を押したとき: その資料を開き、描画し終えてから該当箇所へ移動する */
-  const jumpFromBoard = async (item: FolderNote) => {
+  const closeModals = useCallback(() => {
     setBoardOpen(false);
     setReviewOpen(false);
-    if (item.docPath !== currentPath) await openDoc(item.docPath);
-    jump.request(item.docPath, item.note.id);
-  };
+  }, []);
 
-  /**
-   * ボードから宿題を完了・質問を回答済み・リスクを解消にする。
-   * 開いている資料はメモリ上のノートを変える（自動保存）。ほかの資料はノートファイルに書き込む
-   */
-  const setDoneFromBoard = async (item: BoardItem, done: boolean): Promise<string | null> => {
-    const now = new Date().toISOString();
-    const by = authorRef.current;
-    if (item.docPath !== pathRef.current) {
-      const err = await folderNotes.setDoneInFile(item, done, now, by);
-      if (!err) void due.refresh();
-      return err;
-    }
-    if (!docReadyRef.current || loadingPathRef.current || notesErrorRef.current || notesLoadingRef.current) return "この資料のノートは今は編集できません";
-    updateNotes((f) => setNoteDone(f, item.note.id, done, now, by).file);
-    return null;
-  };
-
-  /**
-   * 一問一答カードの「覚えた / まだ」を記録する。
-   * 開いている資料はメモリ上のノートを変える（自動保存）。ほかの資料はノートファイルに書き込む
-   */
-  const gradeCard = async (item: FolderNote, review: Review): Promise<string | null> => {
-    if (item.docPath !== pathRef.current) return folderNotes.setReviewInFile(item, review);
-    const live = notesRef.current;
-    if (!docReadyRef.current || loadingPathRef.current || notesErrorRef.current || notesLoadingRef.current || !live)
-      return "この資料のノートは今は編集できません";
-    if (!setNoteReview(live, item.note.id, review).found) return "ノートが見つかりません（削除されたか、種類が暗記でなくなりました）";
-    updateNotes((f) => setNoteReview(f, item.note.id, review).file);
-    return null;
-  };
-
-  /** 決定の置き換え元を設定する / 外す（開いている資料のノートだけを書き換える） */
-  const setSupersedes = (id: string, target: FolderNote | null) => {
-    if (!currentPath) return;
-    const link = target ? supersedesOf(target, currentPath) : undefined;
-    updateNotes((f) => ({
-      ...f,
-      notes: f.notes.map((n) => (n.id === id && n.kind === "decision" ? { ...n, supersedes: link, updatedAt: new Date().toISOString() } : n)),
-    }));
-  };
-
-  const pick: PickSupersede | undefined =
-    supersedeFor && currentPath && supersedeNote
-      ? {
-          docPath: currentPath,
-          noteId: supersedeFor,
-          label: noteLabel(supersedeNote),
-          onPick: (target) => {
-            setSupersedes(supersedeFor, target);
-            setSupersedeFor(null);
-            focus(supersedeNote);
-          },
-        }
-      : undefined;
-
-  const reattach = (id: string) => {
-    if (!selection) return;
-    const anchor = makeAnchor(selection);
-    if (!anchor) return;
-    updateNotes((f) => ({
-      ...f,
-      notes: f.notes.map((n) => (n.id === id ? { ...n, anchor, updatedAt: new Date().toISOString() } : n)),
-    }));
-    clearSelection();
-    setActiveId(id);
-  };
-
-  /** 自動追従・推定した位置を現在の版のアンカーとして確定する */
-  const confirmReanchor = () => {
-    if (!doc) return;
-    const byId = new Map(views.map((v) => [v.note.id, v]));
-    updateNotes((f) => ({
-      ...f,
-      notes: f.notes.map((n) => {
-        const v = byId.get(n.id);
-        if (!v?.target || (!v.stale && v.status === "ok")) return n;
-        const anchor = makeAnchor(v.target);
-        return anchor ? { ...n, anchor } : n;
-      }),
-    }));
-  };
-
-  /**
-   * クリックした位置を含むノートのうち、範囲が最も狭いものを選ぶ（一覧で隠れていれば見えるようにする）。
-   * 赤シートの対象なら、見せる・隠すも切り替える
-   */
-  const activateSmallest = (size: (t: NoteTarget) => number | null) => {
-    let best: { v: NoteView; n: number } | null = null;
-    for (const v of views) {
-      const n = v.target ? size(v.target) : null;
-      if (n !== null && (!best || n < best.n)) best = { v, n };
-    }
-    if (best) {
-      sheet.toggle(best.v.note);
-      focus(best.v.note);
-    } else setActiveId(null);
-  };
-
-  const onClickOffset = (off: number) =>
-    activateSmallest((t) => (t.kind === "text" && off >= t.start && off < t.end ? t.end - t.start : null));
-
-  const onClickCell = (sheet: string, r: number, c: number) =>
-    activateSmallest((t) =>
-      t.kind === "cell" && t.sheet === sheet && r >= t.range.r1 && r <= t.range.r2 && c >= t.range.c1 && c <= t.range.c2
-        ? (t.range.r2 - t.range.r1 + 1) * (t.range.c2 - t.range.c1 + 1)
-        : null,
-    );
+  const actions = useNoteActions({
+    root,
+    currentPath,
+    loadingPath,
+    pathRef,
+    doc,
+    docText,
+    author,
+    selection,
+    draft,
+    setDraft,
+    supersedeFor,
+    setSupersedeFor,
+    notes,
+    views,
+    list,
+    sheet,
+    folderNotes,
+    due,
+    viewerRef,
+    sheetRef,
+    openDoc,
+    onCloseModals: closeModals,
+  });
 
   const openSearch = useCallback(() => {
     setBoardTab("search");
@@ -373,11 +152,11 @@ export default function App() {
   const openHelp = useCallback(() => setHelpOpen(true), []);
 
   useShortcuts({
-    enabled: Boolean(root) && !exportMode && !boardOpen && !reviewOpen && !helpOpen && !pick && !closeGuard.pendingReasons,
-    canUndo: undo.canUndo,
-    onUndo: undo.undo,
-    onAddNote: startDraft,
-    onAddPlace: startPlaceDraft,
+    enabled: Boolean(root) && !exportMode && !boardOpen && !reviewOpen && !helpOpen && !actions.pick && !closeGuard.pendingReasons,
+    canUndo: actions.undo.canUndo,
+    onUndo: actions.undo.undo,
+    onAddNote: actions.startDraft,
+    onAddPlace: actions.startPlaceDraft,
     onOpenSearch: openSearch,
     onOpenHelp: openHelp,
   });
@@ -446,7 +225,7 @@ export default function App() {
         onDismissConflict={notes.dismissConflict}
         invalid={notesFile && currentPath ? { path: currentPath, count: notesFile.invalid.length } : null}
         stale={staleSummary}
-        onConfirmStale={canEdit ? confirmReanchor : undefined}
+        onConfirmStale={actions.canEdit ? actions.confirmReanchor : undefined}
       />
 
       <div className="flex min-h-0 flex-1">
@@ -479,11 +258,11 @@ export default function App() {
                 book={doc.book}
                 warnings={doc.warnings}
                 highlights={cellHighlights}
-                activeId={activeId}
+                activeId={list.activeId}
                 pending={draft?.kind === "cell" ? draft : null}
                 onSelectionChange={(s) => setSelection(s && { kind: "cell", ...s })}
-                onAddNote={startDraft}
-                onClickCell={onClickCell}
+                onAddNote={actions.startDraft}
+                onClickCell={actions.onClickCell}
                 prefs={viewerPrefs}
               />
             ) : doc && currentPath && doc.kind !== "xlsx" ? (
@@ -493,12 +272,12 @@ export default function App() {
                 doc={doc}
                 docPath={currentPath}
                 highlights={highlights}
-                activeId={activeId}
+                activeId={list.activeId}
                 pending={draft?.kind === "text" ? draft : null}
                 onTextReady={onTextReady}
                 onSelectionChange={(s) => setSelection(s && { kind: "text", ...s })}
-                onAddNote={startDraft}
-                onClickOffset={onClickOffset}
+                onAddNote={actions.startDraft}
+                onClickOffset={actions.onClickOffset}
                 prefs={viewerPrefs}
               />
             ) : !loadingPath ? (
@@ -540,10 +319,10 @@ export default function App() {
             {currentPath && (
               <NotesPanel
                 items={list.sortedViews}
-                activeId={activeId}
+                activeId={list.activeId}
                 focusTick={list.focusTick}
                 draft={draft}
-                hasSelection={!!selection && canEdit}
+                hasSelection={!!selection && actions.canEdit}
                 sortMode={list.sortMode}
                 onSortMode={list.setSortMode}
                 filter={list.filter}
@@ -556,25 +335,22 @@ export default function App() {
                 onQuery={list.setQuery}
                 onExportMinutes={() => setExportMode("minutes")}
                 onExportStudyNote={() => setExportMode("study")}
-                onAddFromSelection={startDraft}
-                onAddPlace={startPlaceDraft}
-                canAddPlace={canEdit}
+                onAddFromSelection={actions.startDraft}
+                onAddPlace={actions.startPlaceDraft}
+                canAddPlace={actions.canEdit}
                 templates={templates}
-                onDraftSave={saveDraft}
+                onDraftSave={actions.saveDraft}
                 onDraftCancel={() => setDraft(null)}
-                onUpdate={updateFields}
-                onToggleDone={toggleDone}
-                onDelete={deleteNote}
-                onJump={(id) => {
-                  const v = views.find((x) => x.note.id === id);
-                  if (v?.target) jumpTo(v);
-                }}
-                onReattach={reattach}
-                undo={undo.toast}
-                onUndo={undo.undo}
-                onDismissUndo={undo.dismissToast}
-                onPickSupersede={(id) => canEdit && setSupersedeFor(id)}
-                onClearSupersede={(id) => setSupersedes(id, null)}
+                onUpdate={actions.updateFields}
+                onToggleDone={actions.toggleDone}
+                onDelete={actions.deleteNote}
+                onJump={actions.jumpToId}
+                onReattach={actions.reattach}
+                undo={actions.undo.toast}
+                onUndo={actions.undo.undo}
+                onDismissUndo={actions.undo.dismissToast}
+                onPickSupersede={(id) => actions.canEdit && setSupersedeFor(id)}
+                onClearSupersede={(id) => actions.setSupersedes(id, null)}
                 isHidden={sheet.isHidden}
                 isSheetCovered={sheet.isCovered}
                 onToggleSheet={sheet.toggle}
@@ -587,68 +363,29 @@ export default function App() {
 
       <AppFooter selection={selection} isSheet={doc?.kind === "xlsx"} />
 
-      {pick && (
-        <FolderBoard
-          root={root}
-          tab="decisions"
-          onTab={() => {}}
-          board={folderNotes.board}
-          decisions={folderNotes.decisions}
-          allNotes={folderNotes.allNotes}
-          error={folderNotes.error}
-          onJump={(i) => void jumpFromBoard(i)}
-          onSetDone={setDoneFromBoard}
-          onClose={() => setSupersedeFor(null)}
-          pick={pick}
-        />
-      )}
-
-      {reviewOpen && (
-        <ReviewDialog
-          cards={folderNotes.cards}
-          error={folderNotes.error}
-          currentPath={currentPath}
-          onGrade={gradeCard}
-          onJump={(i) => void jumpFromBoard(i)}
-          onClose={() => setReviewOpen(false)}
-        />
-      )}
-
-      {boardOpen && (
-        <FolderBoard
-          root={root}
-          tab={boardTab}
-          onTab={setBoardTab}
-          board={folderNotes.board}
-          decisions={folderNotes.decisions}
-          allNotes={folderNotes.allNotes}
-          error={folderNotes.error}
-          onJump={(i) => void jumpFromBoard(i)}
-          onSetDone={setDoneFromBoard}
-          onClose={() => setBoardOpen(false)}
-        />
-      )}
-
-      {helpOpen && <ShortcutHelpDialog onClose={() => setHelpOpen(false)} />}
-
-      {exportMode && currentPath && (
-        <MinutesDialog
-          root={root}
-          docPath={currentPath}
-          views={views}
-          session={list.session}
-          mode={exportMode}
-          onClose={() => setExportMode(null)}
-        />
-      )}
-
-      {closeGuard.pendingReasons && (
-        <CloseConfirmDialog
-          reasons={closeGuard.pendingReasons}
-          onCancel={closeGuard.cancelClose}
-          onConfirm={() => void closeGuard.confirmClose()}
-        />
-      )}
+      <AppDialogs
+        root={root}
+        currentPath={currentPath}
+        views={views}
+        session={list.session}
+        folderNotes={folderNotes}
+        pick={actions.pick}
+        onClosePick={() => setSupersedeFor(null)}
+        boardOpen={boardOpen}
+        boardTab={boardTab}
+        onBoardTab={setBoardTab}
+        onCloseBoard={() => setBoardOpen(false)}
+        reviewOpen={reviewOpen}
+        onCloseReview={() => setReviewOpen(false)}
+        helpOpen={helpOpen}
+        onCloseHelp={() => setHelpOpen(false)}
+        exportMode={exportMode}
+        onCloseExport={() => setExportMode(null)}
+        onJump={(i) => void actions.jumpFromBoard(i)}
+        onSetDone={actions.setDoneFromBoard}
+        onGradeCard={actions.gradeCard}
+        closeGuard={closeGuard}
+      />
     </div>
   );
 }
