@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import {
   borderCss,
-  formatCounter,
   paraCssVars,
   parseBorder,
   parseParaProps,
@@ -13,9 +12,9 @@ import {
   resolveThemeColor,
   runCssVars,
   sectionCssVars,
-  WordNumbering,
-  WordStyles,
 } from "./docxDraw";
+import { formatCounter, WordNumbering } from "./docxNumbering";
+import { WordStyles } from "./docxStyles";
 
 function xml(s: string): Element {
   return new DOMParser().parseFromString(s, "application/xml").documentElement;

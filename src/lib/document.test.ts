@@ -52,4 +52,15 @@ describe("loadDocument", () => {
     await expect(loadDocument("C:/root", "broken.docx", {}, 3)).rejects.toThrow("Word ファイルを解析できません");
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it("パスワード付き PDF は二重ラップせずリトライもしない", async () => {
+    const pdfMod = await import("./pdf");
+    const pwErr = new Error("Password required");
+    pwErr.name = "PasswordException";
+    const readSpy = vi.spyOn(api, "readDocumentBytes").mockResolvedValue(new ArrayBuffer(16));
+    vi.spyOn(pdfMod, "pdfToHtml").mockRejectedValue(pwErr);
+
+    await expect(loadDocument("C:/root", "secret.pdf", {}, 3)).rejects.toThrow(/^パスワード付きの PDF は開けません$/);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  });
 });

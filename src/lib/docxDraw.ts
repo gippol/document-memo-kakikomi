@@ -1,17 +1,17 @@
 /**
- * Word (.docx) の見た目（テーマ・スタイル継承・文字/段落書式・表・箇条書き・ページ余白）を
+ * Word (.docx) の見た目（テーマ・色・罫線・文字/段落/表書式・ページ余白）を
  * 表示用の CSS 変数・属性に変換する純粋関数群。
+ * styles.xml 継承解決は docxStyles.ts、箇条書き採番は docxNumbering.ts に分離している。
  *
  * 単位:
  * - 長さ（余白・インデント・幅・行間）: twips (dxa)。1pt = 20 twips
  * - 文字の大きさ（w:sz）: 半ポイント。1pt = 2 half-points
  * - 罫線の太さ（w:sz）: 1/8 pt。1pt = 8
- * - 画像・図形（DrawingML）: EMU。1pt = 12700 EMU（pptxDraw.ts と共通）
+ * - 画像・図形（DrawingML）: EMU。1pt = 12700 EMU（ooxml.ts と共通）
  */
 
-import { EMPTY_THEME, EMU_PER_PT, kid, kids, n3, parseTheme, path, type Theme } from "./pptxDraw";
-
-export { EMU_PER_PT, kid, kids, n3, path };
+import { EMPTY_THEME, parseTheme, type Theme } from "./drawingml";
+import { kid, kids, n3, rid } from "./ooxml";
 
 export const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 export const TWIPS_PER_PT = 20;
@@ -46,6 +46,22 @@ export function wNum(el: Element | undefined | null, attr = "val"): number | nul
 export function twips(el: Element | undefined | null, attr = "val"): number | undefined {
   const n = wNum(el, attr);
   return n === null ? undefined : n / TWIPS_PER_PT;
+}
+
+/** w:sdt / w:ins / w:customXml の透過ラッパを展開して段落・表ブロック列を取り出す */
+export function flattenBlocks(container: Element): Element[] {
+  const out: Element[] = [];
+  for (const el of Array.from(container.children)) {
+    if (el.localName === "sdt") {
+      const content = kid(el, "sdtContent");
+      if (content) out.push(...flattenBlocks(content));
+    } else if (el.localName === "p" || el.localName === "tbl") {
+      out.push(el);
+    } else if (el.localName === "ins" || el.localName === "customXml") {
+      out.push(...flattenBlocks(el));
+    }
+  }
+  return out;
 }
 
 // ---------- テーマ（色・フォント） ----------
@@ -592,431 +608,6 @@ export function parseTableWidth(el: Element | undefined): string | undefined {
   return undefined;
 }
 
-// ---------- styles.xml の解析と継承解決 ----------
-
-interface RawStyle {
-  id: string;
-  type: string;
-  name: string;
-  basedOn: string | null;
-  isDefault: boolean;
-  pPr?: ParaStyle;
-  rPr?: RunStyle;
-  tblBorders?: Borders;
-  tblCellMar?: CellMargins;
-  tcBg?: string;
-  conditionals?: TableStyle["conditionals"];
-}
-
-export class WordStyles {
-  readonly docDefaultRun: RunStyle;
-  readonly docDefaultPara: ParaStyle;
-  readonly defaultParaId: string | null = null;
-  readonly defaultTableId: string | null = null;
-  private readonly raw = new Map<string, RawStyle>();
-  private readonly paraCache = new Map<string, ParaStyle>();
-  private readonly charCache = new Map<string, RunStyle>();
-  private readonly tableCache = new Map<string, TableStyle>();
-
-  constructor(stylesEl: Element | null, wt: WordTheme) {
-    const defaults = kid(stylesEl, "docDefaults");
-    this.docDefaultRun = parseRunProps(path(defaults, "rPrDefault", "rPr"), wt);
-    this.docDefaultPara = parseParaProps(path(defaults, "pPrDefault", "pPr"), wt);
-
-    for (const s of kids(stylesEl, "style")) {
-      const id = wAttr(s, "styleId");
-      const type = wAttr(s, "type");
-      if (!id || !type) continue;
-      const name = wVal(kid(s, "name")) ?? id;
-      const basedOn = wVal(kid(s, "basedOn"));
-      const isDefault = wAttr(s, "default") === "1" || wAttr(s, "default") === "true";
-      const tblPr = kid(s, "tblPr");
-      const tcPr = kid(s, "tcPr");
-
-      let conditionals: TableStyle["conditionals"];
-      for (const c of kids(s, "tblStylePr")) {
-        const ct = wAttr(c, "type");
-        if (!ct) continue;
-        const cTcPr = kid(c, "tcPr");
-        const entry = {
-          borders: mergeBorders(parseBorders(path(c, "tblPr", "tblBorders"), wt), parseBorders(kid(cTcPr, "tcBorders"), wt)),
-          cellBg: resolveShading(kid(cTcPr, "shd"), wt) ?? undefined,
-          run: kid(c, "rPr") ? parseRunProps(kid(c, "rPr"), wt) : undefined,
-          para: kid(c, "pPr") ? parseParaProps(kid(c, "pPr"), wt) : undefined,
-        };
-        (conditionals ??= {})[ct] = entry;
-      }
-
-      this.raw.set(id, {
-        id,
-        type,
-        name,
-        basedOn,
-        isDefault,
-        pPr: kid(s, "pPr") ? parseParaProps(kid(s, "pPr"), wt) : undefined,
-        rPr: kid(s, "rPr") ? parseRunProps(kid(s, "rPr"), wt) : undefined,
-        tblBorders: parseBorders(kid(tblPr, "tblBorders"), wt),
-        tblCellMar: parseCellMargins(kid(tblPr, "tblCellMar")),
-        tcBg: resolveShading(kid(tcPr, "shd"), wt) ?? undefined,
-        conditionals,
-      });
-      if (isDefault && type === "paragraph") this.defaultParaId = id;
-      if (isDefault && type === "table") this.defaultTableId = id;
-    }
-  }
-
-  nameOf(id: string | undefined): string | undefined {
-    return id ? this.raw.get(id)?.name : undefined;
-  }
-
-  /** スタイル名・アウトラインレベル一覧（detectHeadingStyles と同じ判定） */
-  detectHeadingStyles(): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const [id, st] of this.raw) {
-      if (st.type !== "paragraph") continue;
-      if (/^heading [1-9]$/i.test(st.name)) continue;
-      const resolved = this.paraStyle(id);
-      const lvl = resolved.outlineLvl;
-      if (lvl !== undefined && Number.isInteger(lvl) && lvl >= 0 && lvl <= 8) {
-        out[st.name] = Math.min(lvl + 1, 6);
-      }
-    }
-    return out;
-  }
-
-  /** 段落スタイル（basedOn をさかのぼって docDefaults まで合成） */
-  paraStyle(id: string | undefined): ParaStyle {
-    const key = id ?? this.defaultParaId ?? "";
-    const cached = this.paraCache.get(key);
-    if (cached) return cached;
-
-    const chain: RawStyle[] = [];
-    const seen = new Set<string>();
-    let cur: string | null = id ?? this.defaultParaId;
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const st = this.raw.get(cur);
-      if (!st || st.type !== "paragraph") break;
-      chain.push(st);
-      cur = st.basedOn;
-    }
-    chain.reverse();
-
-    let acc: ParaStyle = { ...this.docDefaultPara, run: { ...this.docDefaultRun } };
-    for (const st of chain) {
-      acc = mergeParaStyle(acc, st.pPr);
-      if (st.rPr) acc.run = mergeRunStyle(acc.run, st.rPr);
-    }
-    this.paraCache.set(key, acc);
-    return acc;
-  }
-
-  /** 文字スタイル（basedOn をさかのぼって合成。docDefaults は含めない） */
-  charStyle(id: string | undefined): RunStyle {
-    if (!id) return {};
-    const cached = this.charCache.get(id);
-    if (cached) return cached;
-
-    const chain: RawStyle[] = [];
-    const seen = new Set<string>();
-    let cur: string | null = id;
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const st = this.raw.get(cur);
-      if (!st || st.type !== "character") break;
-      chain.push(st);
-      cur = st.basedOn;
-    }
-    chain.reverse();
-
-    let acc: RunStyle = {};
-    for (const st of chain) acc = mergeRunStyle(acc, st.rPr);
-    this.charCache.set(id, acc);
-    return acc;
-  }
-
-  /** 表スタイル（basedOn をさかのぼって合成） */
-  tableStyle(id: string | undefined): TableStyle {
-    const key = id ?? this.defaultTableId ?? "";
-    const cached = this.tableCache.get(key);
-    if (cached) return cached;
-
-    const chain: RawStyle[] = [];
-    const seen = new Set<string>();
-    let cur: string | null = id ?? this.defaultTableId;
-    while (cur && !seen.has(cur)) {
-      seen.add(cur);
-      const st = this.raw.get(cur);
-      if (!st || st.type !== "table") break;
-      chain.push(st);
-      cur = st.basedOn;
-    }
-    chain.reverse();
-
-    const acc: TableStyle = {};
-    for (const st of chain) {
-      acc.borders = mergeBorders(acc.borders, st.tblBorders);
-      acc.cellMargins = mergeCellMargins(acc.cellMargins, st.tblCellMar);
-      if (st.tcBg) acc.cellBg = st.tcBg;
-      if (st.pPr) acc.para = mergeParaStyle(acc.para, st.pPr);
-      if (st.rPr) acc.run = mergeRunStyle(acc.run, st.rPr);
-      if (st.conditionals) {
-        acc.conditionals ??= {};
-        for (const [k, v] of Object.entries(st.conditionals)) {
-          const prev = acc.conditionals[k];
-          acc.conditionals[k] = {
-            borders: mergeBorders(prev?.borders, v.borders),
-            cellBg: v.cellBg ?? prev?.cellBg,
-            run: mergeRunStyle(prev?.run, v.run),
-            para: mergeParaStyle(prev?.para, v.para),
-          };
-        }
-      }
-    }
-    this.tableCache.set(key, acc);
-    return acc;
-  }
-
-  /** numbering スタイルリンク（w:numStyleLink）用の numId 解決 */
-  numberingLink(styleId: string): string | undefined {
-    const st = this.raw.get(styleId);
-    return st?.pPr?.numId;
-  }
-}
-
-// ---------- 箇条書き（numbering.xml） ----------
-
-interface NumLevel {
-  start: number;
-  numFmt: string;
-  lvlText: string;
-  lvlRestart: number | null;
-  indentLeft?: number;
-  firstLine?: number;
-}
-
-interface NumDef {
-  levels: Map<number, NumLevel>;
-}
-
-const BULLET_GLYPHS: Record<string, string> = {
-  "\uf0b7": "•",
-  "\uf0a7": "▪",
-  "\uf076": "❖",
-  "\uf0d8": "➢",
-  "\uf0fc": "✓",
-  "\uf0a8": "◇",
-  "\uf071": "□",
-  "\uf06e": "■",
-  o: "◦",
-};
-
-function toRoman(n: number, upper: boolean): string {
-  if (n <= 0 || n >= 4000) return String(n);
-  const tbl: [number, string][] = [
-    [1000, "M"],
-    [900, "CM"],
-    [500, "D"],
-    [400, "CD"],
-    [100, "C"],
-    [90, "XC"],
-    [50, "L"],
-    [40, "XL"],
-    [10, "X"],
-    [9, "IX"],
-    [5, "V"],
-    [4, "IV"],
-    [1, "I"],
-  ];
-  let rem = n;
-  let out = "";
-  for (const [v, s] of tbl) {
-    while (rem >= v) {
-      out += s;
-      rem -= v;
-    }
-  }
-  return upper ? out : out.toLowerCase();
-}
-
-function toAlpha(n: number, upper: boolean): string {
-  if (n <= 0) return String(n);
-  const base = upper ? 65 : 97;
-  const idx = (n - 1) % 26;
-  const rep = Math.floor((n - 1) / 26) + 1;
-  return String.fromCharCode(base + idx).repeat(rep);
-}
-
-const KANJI_DIGITS = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-function toJapaneseCounting(n: number): string {
-  if (n <= 0 || n >= 100) return String(n);
-  if (n < 10) return KANJI_DIGITS[n];
-  const tens = Math.floor(n / 10);
-  const ones = n % 10;
-  return (tens > 1 ? KANJI_DIGITS[tens] : "") + "十" + (ones > 0 ? KANJI_DIGITS[ones] : "");
-}
-
-const AIUEO = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
-const IROHA = "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス";
-const KANSHI = "甲乙丙丁戊己庚辛壬癸";
-
-export function formatCounter(n: number, fmt: string): string {
-  switch (fmt) {
-    case "decimal":
-      return String(n);
-    case "decimalZero":
-      return n < 10 ? `0${n}` : String(n);
-    case "upperRoman":
-      return toRoman(n, true);
-    case "lowerRoman":
-      return toRoman(n, false);
-    case "upperLetter":
-      return toAlpha(n, true);
-    case "lowerLetter":
-      return toAlpha(n, false);
-    case "decimalEnclosedCircle":
-      return n >= 1 && n <= 20 ? String.fromCharCode(0x245f + n) : `(${n})`;
-    case "japaneseCounting":
-    case "japaneseLegal":
-    case "ideographDigital":
-      return toJapaneseCounting(n);
-    case "aiueo":
-    case "aiueoFullWidth":
-      return AIUEO[(n - 1) % AIUEO.length] ?? String(n);
-    case "iroha":
-    case "irohaFullWidth":
-      return IROHA[(n - 1) % IROHA.length] ?? String(n);
-    case "ideographTraditional":
-      return KANSHI[(n - 1) % KANSHI.length] ?? String(n);
-    case "none":
-      return "";
-    default:
-      return String(n);
-  }
-}
-
-function parseLvl(lvlEl: Element): NumLevel {
-  const start = wNum(kid(lvlEl, "start")) ?? 1;
-  const numFmt = wVal(kid(lvlEl, "numFmt")) ?? "decimal";
-  const lvlText = wVal(kid(lvlEl, "lvlText")) ?? "";
-  const lvlRestart = wNum(kid(lvlEl, "lvlRestart"));
-  const ind = path(lvlEl, "pPr", "ind");
-  const indentLeft = ind ? (twips(ind, "left") ?? twips(ind, "start")) : undefined;
-  const hg = ind ? twips(ind, "hanging") : undefined;
-  const fl = ind ? twips(ind, "firstLine") : undefined;
-  return { start, numFmt, lvlText, lvlRestart, indentLeft, firstLine: hg !== undefined ? -hg : fl };
-}
-
-export interface ResolvedListMarker {
-  marker: string;
-  ordered: boolean;
-  indentLeft?: number;
-  firstLine?: number;
-}
-
-export class WordNumbering {
-  private readonly defs = new Map<string, NumDef>();
-  private readonly counters = new Map<string, Map<number, number>>();
-
-  constructor(numEl: Element | null, styles?: WordStyles) {
-    if (!numEl) return;
-    const abstracts = new Map<string, { levels: Map<number, NumLevel>; styleLink?: string }>();
-    for (const a of kids(numEl, "abstractNum")) {
-      const id = wAttr(a, "abstractNumId");
-      if (!id) continue;
-      const levels = new Map<number, NumLevel>();
-      for (const l of kids(a, "lvl")) {
-        const ilvl = wNum(l, "ilvl");
-        if (ilvl !== null) levels.set(ilvl, parseLvl(l));
-      }
-      const styleLink = wVal(kid(a, "numStyleLink")) ?? undefined;
-      abstracts.set(id, { levels, styleLink });
-    }
-
-    for (const n of kids(numEl, "num")) {
-      const numId = wAttr(n, "numId");
-      const absId = wVal(kid(n, "abstractNumId"));
-      if (!numId || !absId) continue;
-      const abs = abstracts.get(absId);
-      if (!abs) continue;
-      const levels = new Map<number, NumLevel>(abs.levels);
-      for (const ov of kids(n, "lvlOverride")) {
-        const ilvl = wNum(ov, "ilvl");
-        if (ilvl === null) continue;
-        const ovLvl = kid(ov, "lvl");
-        const startOv = wNum(kid(ov, "startOverride"));
-        if (ovLvl) levels.set(ilvl, parseLvl(ovLvl));
-        else if (startOv !== null) {
-          const prev = levels.get(ilvl);
-          if (prev) levels.set(ilvl, { ...prev, start: startOv });
-        }
-      }
-      this.defs.set(numId, { levels });
-    }
-    // numStyleLink は前方参照になりうるので 2 パス目で解決する
-    if (styles) {
-      for (const n of kids(numEl, "num")) {
-        const numId = wAttr(n, "numId");
-        const absId = wVal(kid(n, "abstractNumId"));
-        if (!numId || !absId) continue;
-        const abs = abstracts.get(absId);
-        const def = this.defs.get(numId);
-        if (!abs || !def || def.levels.size > 0 || !abs.styleLink) continue;
-        const linkedNum = styles.numberingLink(abs.styleLink);
-        const linkedDef = linkedNum ? this.defs.get(linkedNum) : undefined;
-        if (linkedDef) {
-          for (const [k, v] of linkedDef.levels) def.levels.set(k, v);
-        }
-      }
-    }
-  }
-
-  has(numId: string | undefined): boolean {
-    return !!numId && numId !== "0" && this.defs.has(numId);
-  }
-
-  /** 次のリスト項目の記号・番号を進めて返す */
-  next(numId: string, ilvl: number): ResolvedListMarker | null {
-    const def = this.defs.get(numId);
-    if (!def) return null;
-    const lvl = def.levels.get(ilvl) ?? def.levels.get(0);
-    if (!lvl) return null;
-
-    let state = this.counters.get(numId);
-    if (!state) {
-      state = new Map<number, number>();
-      this.counters.set(numId, state);
-    }
-
-    const cur = state.has(ilvl) ? state.get(ilvl)! + 1 : lvl.start;
-    state.set(ilvl, cur);
-    // 下位レベルのカウンタをリセット
-    for (const [k] of state) {
-      if (k > ilvl) {
-        const childLvl = def.levels.get(k);
-        if (childLvl?.lvlRestart !== 0) state.delete(k);
-      }
-    }
-
-    if (lvl.numFmt === "bullet") {
-      const raw = lvl.lvlText || "•";
-      const mapped = BULLET_GLYPHS[raw] ?? (raw.charCodeAt(0) >= 0xf000 ? "•" : raw);
-      return { marker: mapped, ordered: false, indentLeft: lvl.indentLeft, firstLine: lvl.firstLine };
-    }
-    if (lvl.numFmt === "none") {
-      return { marker: "", ordered: false, indentLeft: lvl.indentLeft, firstLine: lvl.firstLine };
-    }
-
-    const marker = (lvl.lvlText || `%${ilvl + 1}.`).replace(/%([1-9])/g, (_, d) => {
-      const idx = Number(d) - 1;
-      const targetLvl = def.levels.get(idx);
-      const val = state!.get(idx) ?? targetLvl?.start ?? 1;
-      return formatCounter(val, targetLvl?.numFmt ?? "decimal");
-    });
-    return { marker, ordered: true, indentLeft: lvl.indentLeft, firstLine: lvl.firstLine };
-  }
-}
-
 // ---------- セクション（ページサイズ・余白・段組み） ----------
 
 export interface SectionLayout {
@@ -1057,8 +648,7 @@ export function parseSection(sectPr: Element | undefined): SectionLayout {
   const pickRef = (tag: string): string | undefined => {
     const refs = kids(sectPr, tag);
     const chosen = refs.find((r) => wAttr(r, "type") === "default") ?? refs.find((r) => wAttr(r, "type") === "first") ?? refs[0];
-    if (!chosen) return undefined;
-    return chosen.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id") ?? chosen.getAttribute("r:id") ?? undefined;
+    return rid(chosen, "id") ?? undefined;
   };
 
   return {

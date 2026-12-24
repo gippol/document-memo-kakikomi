@@ -1,43 +1,27 @@
-import DOMPurify from "dompurify";
 import JSZip from "jszip";
 import {
-  borderCss,
   EMPTY_WORD_THEME,
-  EMU_PER_PT,
-  kid,
-  kids,
-  mergeBorders,
-  mergeCellMargins,
+  flattenBlocks,
   mergeParaStyle,
   mergeRunStyle,
-  n3,
   paraCssVars,
-  parseBorders,
-  parseCellMargins,
   parseParaProps,
   parseRunProps,
   parseSection,
-  parseTableWidth,
   parseWordTheme,
-  path,
-  resolveShading,
   runCssVars,
   sectionCssVars,
-  twips,
   wAttr,
-  wNum,
-  WordNumbering,
-  WordStyles,
-  wVal,
-  type Borders,
-  type CellMargins,
   type ParaStyle,
   type RunStyle,
   type SectionLayout,
-  type TableStyle,
   type WordTheme,
 } from "./docxDraw";
-import { customGeom, fillOf, lineOf, num, presetGeom, rid, type Geom } from "./pptxDraw";
+import { renderDrawing, renderPict, type DrawingContext } from "./docxDrawing";
+import { WordNumbering } from "./docxNumbering";
+import { WordStyles } from "./docxStyles";
+import { renderTable } from "./docxTable";
+import { escHtml as esc, finalizeOoxmlHtml, kid, kids, n3, OoxmlPackage, parseXml, path, revokeBlobUrls, rid } from "./ooxml";
 
 export interface DocxHtml {
   html: string;
@@ -59,40 +43,7 @@ export interface DocxHtml {
  */
 export type HeadingOverrides = Record<string, number>;
 
-export function revokeDocxUrls(urls: string[]): void {
-  for (const u of urls) URL.revokeObjectURL(u);
-}
-
-const BLOCK_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li";
-const IMAGE_MIME: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  bmp: "image/bmp",
-  webp: "image/webp",
-  svg: "image/svg+xml",
-};
-
-function parseXml(s: string): Element | null {
-  const el = new DOMParser().parseFromString(s, "application/xml").documentElement;
-  return el && el.localName !== "parsererror" ? el : null;
-}
-
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-}
-
-function resolvePart(from: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const parts = from.split("/");
-  parts.pop();
-  for (const seg of target.split("/")) {
-    if (seg === "..") parts.pop();
-    else if (seg && seg !== ".") parts.push(seg);
-  }
-  return parts.join("/");
-}
+export { revokeBlobUrls as revokeDocxUrls };
 
 function safeHref(url: string): string | null {
   const t = url.trim();
@@ -114,87 +65,10 @@ export function detectHeadingStyles(stylesXml: string): Record<string, number> {
   return styles.detectHeadingStyles();
 }
 
-// ---------- ZIP パッケージ読込 ----------
-
-interface Rel {
-  type: string;
-  target: string;
-  external: boolean;
-}
-
-class WordPackage {
-  private cache = new Map<string, Element | null>();
-  private relCache = new Map<string, Map<string, Rel>>();
-  private images = new Map<string, Promise<string | null>>();
-  readonly urls: string[] = [];
-  readonly urlTargets = new Map<string, string>();
-
-  constructor(private zip: JSZip) {}
-
-  async xml(part: string): Promise<Element | null> {
-    if (!this.cache.has(part)) {
-      const s = await this.zip.file(part)?.async("string");
-      this.cache.set(part, s ? parseXml(s) : null);
-    }
-    return this.cache.get(part)!;
-  }
-
-  async rels(part: string): Promise<Map<string, Rel>> {
-    if (this.relCache.has(part)) return this.relCache.get(part)!;
-    const i = part.lastIndexOf("/");
-    const relsPart = i >= 0 ? `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels` : `_rels/${part}.rels`;
-    const root = await this.xml(relsPart);
-    const out = new Map<string, Rel>();
-    for (const r of root ? kids(root, "Relationship") : []) {
-      const id = r.getAttribute("Id");
-      const target = r.getAttribute("Target");
-      if (!id || !target) continue;
-      const external = r.getAttribute("TargetMode") === "External";
-      out.set(id, { type: r.getAttribute("Type") ?? "", target: external ? target : resolvePart(part, target), external });
-    }
-    this.relCache.set(part, out);
-    return out;
-  }
-
-  async relOfType(part: string, suffix: string): Promise<string | null> {
-    for (const r of (await this.rels(part)).values()) {
-      if (!r.external && r.type.endsWith(suffix)) return r.target;
-    }
-    return null;
-  }
-
-  async image(part: string, rId: string | null): Promise<{ url: string | null; unsupported: boolean }> {
-    if (!rId) return { url: null, unsupported: false };
-    const rel = (await this.rels(part)).get(rId);
-    if (!rel || rel.external) return { url: null, unsupported: false };
-    const ext = rel.target.split(".").pop()?.toLowerCase() ?? "";
-    const mime = IMAGE_MIME[ext];
-    if (!mime) return { url: null, unsupported: true };
-    if (!this.images.has(rel.target)) {
-      this.images.set(
-        rel.target,
-        (async () => {
-          const f = this.zip.file(rel.target);
-          if (!f) return null;
-          if (typeof URL.createObjectURL === "function") {
-            const bytes = await f.async("uint8array");
-            const url = URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer], { type: mime }));
-            this.urls.push(url);
-            this.urlTargets.set(url, rel.target);
-            return url;
-          }
-          return `data:${mime};base64,${await f.async("base64")}`;
-        })(),
-      );
-    }
-    return { url: await this.images.get(rel.target)!, unsupported: false };
-  }
-}
-
 // ---------- 変換コンテキスト ----------
 
 interface Ctx {
-  pkg: WordPackage;
+  pkg: OoxmlPackage;
   part: string;
   theme: WordTheme;
   styles: WordStyles;
@@ -206,21 +80,14 @@ interface Ctx {
   endnoteIds: string[];
 }
 
-// ---------- ブロック展開（w:sdt などの透過ラッパ） ----------
-
-function flattenBlocks(container: Element): Element[] {
-  const out: Element[] = [];
-  for (const el of Array.from(container.children)) {
-    if (el.localName === "sdt") {
-      const content = kid(el, "sdtContent");
-      if (content) out.push(...flattenBlocks(content));
-    } else if (el.localName === "p" || el.localName === "tbl") {
-      out.push(el);
-    } else if (el.localName === "ins" || el.localName === "customXml") {
-      out.push(...flattenBlocks(el));
-    }
-  }
-  return out;
+function drawingCtx(ctx: Ctx): DrawingContext {
+  return {
+    pkg: ctx.pkg,
+    part: ctx.part,
+    theme: ctx.theme,
+    counts: ctx.counts,
+    renderBlocks: (blocks) => renderBlockList(ctx, blocks),
+  };
 }
 
 /** ヘッダー・フッターから表示用の短いプレーンテキストを抽出する（DOM テキストには混ぜない） */
@@ -236,161 +103,6 @@ function extractPlainText(root: Element | null): string {
     if (line) lines.push(line);
   }
   return lines.join(" / ").slice(0, 120);
-}
-
-// ---------- 図形・画像（w:drawing / w:pict） ----------
-
-function shapeSvg(geom: Geom, fill: string, ln: { color: string; width: number; dash: boolean } | null): string {
-  if (geom.kind !== "path") return "";
-  const vars = [`--sf:${fill}`];
-  if (ln) vars.push(`--ln:${ln.color}`, `--lw:${n3(ln.width)}`);
-  const dash = ln?.dash ? ' stroke-dasharray="4 3"' : "";
-  return `<svg class="w-geo" viewBox="0 0 1 1" preserveAspectRatio="none"><path d="${geom.d}" style="${vars.join(";")}"${dash}></path></svg>`;
-}
-
-interface DrawingResult {
-  inline: string;
-  blocks: string[];
-}
-
-async function renderDrawing(ctx: Ctx, drawing: Element): Promise<DrawingResult> {
-  const anchor = kid(drawing, "anchor");
-  const container = kid(drawing, "inline") ?? anchor;
-  if (!container) return { inline: "", blocks: [] };
-
-  const extent = kid(container, "extent");
-  const wPt = (num(extent, "cx") ?? 0) / EMU_PER_PT;
-  const hPt = (num(extent, "cy") ?? 0) / EMU_PER_PT;
-  const docPr = kid(container, "docPr");
-  const alt = docPr?.getAttribute("descr") || docPr?.getAttribute("title") || docPr?.getAttribute("name") || "";
-
-  // 浮動配置（wp:anchor）の簡易的な回り込み・左右寄せ
-  let floatAttr = "";
-  if (anchor) {
-    const hasWrap = !!(kid(anchor, "wrapSquare") || kid(anchor, "wrapTight") || kid(anchor, "wrapThrough"));
-    const posH = kid(anchor, "positionH");
-    const align = kid(posH, "align")?.textContent?.trim();
-    if (hasWrap && (align === "right" || align === "left")) floatAttr = ` data-float="${align}"`;
-    else if (align === "center") floatAttr = ' data-float="center"';
-  }
-
-  const graphicData = path(container, "graphic", "graphicData");
-  if (!graphicData) return { inline: "", blocks: [] };
-  const uri = graphicData.getAttribute("uri") ?? "";
-
-  // 1. 画像（pic:pic）
-  const pic = kid(graphicData, "pic");
-  if (pic) {
-    const blipFill = kid(pic, "blipFill");
-    const blip = kid(blipFill, "blip");
-    const embedRid = rid(blip, "embed");
-    const { url, unsupported } = await ctx.pkg.image(ctx.part, embedRid);
-    if (unsupported) ctx.counts.unsupportedImage = (ctx.counts.unsupportedImage ?? 0) + 1;
-    if (!url) {
-      const label = alt ? `画像: ${alt}` : "画像";
-      return { inline: `<span class="w-mark" data-label="${esc(label)}"></span>`, blocks: [] };
-    }
-    const vars: string[] = [];
-    if (wPt > 0) vars.push(`--iw:${n3(wPt)}`);
-    if (hPt > 0) vars.push(`--ih:${n3(hPt)}`);
-    // 切り抜き（a:srcRect）
-    const srcRect = kid(blipFill, "srcRect");
-    let cropVars = "";
-    if (srcRect) {
-      const l = (num(srcRect, "l") ?? 0) / 100000;
-      const t = (num(srcRect, "t") ?? 0) / 100000;
-      const r = (num(srcRect, "r") ?? 0) / 100000;
-      const b = (num(srcRect, "b") ?? 0) / 100000;
-      const cw = 1 - l - r;
-      const ch = 1 - t - b;
-      if ((l || t || r || b) && cw > 0.01 && ch > 0.01) {
-        cropVars = ` style="--cl:${n3((-l / cw) * 100)}%;--ct:${n3((-t / ch) * 100)}%;--cw:${n3((1 / cw) * 100)}%;--ch:${n3((1 / ch) * 100)}%"`;
-      }
-    }
-    const styleAttr = vars.length ? ` style="${vars.join(";")}"` : "";
-    return { inline: `<span class="w-img"${styleAttr}${floatAttr}><img data-src="${esc(url)}" alt=""${cropVars}></span>`, blocks: [] };
-  }
-
-  // 2. WordprocessingML 図形・テキストボックス（wps:wsp）は <p> の外へ押し出すブロック要素にする
-  const wsp = kid(graphicData, "wsp") ?? Array.from(graphicData.getElementsByTagNameNS("*", "wsp"))[0];
-  if (wsp) {
-    const spPr = kid(wsp, "spPr");
-    const styleEl = kid(wsp, "style");
-    const fill = fillOf(spPr, ctx.theme.theme);
-    const ln = lineOf(spPr, styleEl, ctx.theme.theme);
-    const prstEl = kid(spPr, "prstGeom");
-    const custEl = kid(spPr, "custGeom");
-    const adj = prstEl ? num(kid(kid(prstEl, "avLst"), "gd"), "fmla") : null;
-    const geom: Geom = (custEl ? customGeom(custEl) : null) ?? presetGeom(prstEl?.getAttribute("prst"), adj, wPt || 120, hPt || 40);
-
-    const txbx = path(wsp, "txbx", "txbxContent");
-    const inner = txbx ? await renderBlockList(ctx, flattenBlocks(txbx)) : "";
-    const vars: string[] = [];
-    if (wPt > 0) vars.push(`--sw:${n3(wPt)}`);
-    if (hPt > 0) vars.push(`--sh:${n3(hPt)}`);
-    if (fill && fill.css !== "none" && geom.kind !== "path") vars.push(`--fill:${fill.css}`);
-    if (ln && geom.kind !== "path") vars.push(`--ln:${ln.color}`, `--lw:${n3(ln.width)}`);
-    if (geom.kind === "roundRect") vars.push(`--rad:${n3(geom.radius)}`);
-    const geoAttr = ` data-geo="${geom.kind}"`;
-    const dashAttr = ln?.dash && geom.kind !== "path" ? " data-dash" : "";
-    const svg = shapeSvg(geom, fill?.solid ?? "none", ln);
-    if (!inner && !fill && !ln) return { inline: "", blocks: [] };
-    return { inline: "", blocks: [`<div class="w-shape" style="${vars.join(";")}"${geoAttr}${dashAttr}${floatAttr}>${svg}<div class="w-shape-tx">${inner}</div></div>`] };
-  }
-
-  // 3. グループ図形（wpg:wgp）内のテキストボックスを順に拾う
-  const wgp = kid(graphicData, "wgp");
-  if (wgp) {
-    const parts: string[] = [];
-    for (const sub of Array.from(wgp.getElementsByTagNameNS("*", "txbxContent"))) {
-      const h = await renderBlockList(ctx, flattenBlocks(sub));
-      if (h) parts.push(h);
-    }
-    if (parts.length > 0) return { inline: "", blocks: [`<div class="w-shape" style="--sw:${n3(wPt || 200)}"><div class="w-shape-tx">${parts.join("")}</div></div>`] };
-  }
-
-  // 4. グラフ・SmartArt
-  if (uri.includes("/chart")) {
-    ctx.counts.chart = (ctx.counts.chart ?? 0) + 1;
-    return { inline: `<span class="w-mark" data-label="${esc(alt ? `グラフ: ${alt}` : "グラフ")}"></span>`, blocks: [] };
-  }
-  if (uri.includes("/diagram")) {
-    ctx.counts.smartart = (ctx.counts.smartart ?? 0) + 1;
-    const relIds = Array.from(graphicData.getElementsByTagNameNS("*", "relIds"))[0];
-    const dmRid = rid(relIds, "dm");
-    const dmTarget = dmRid ? (await ctx.pkg.rels(ctx.part)).get(dmRid)?.target : null;
-    const dmXml = dmTarget ? await ctx.pkg.xml(dmTarget) : null;
-    if (dmXml) {
-      const items: string[] = [];
-      for (const pt of Array.from(dmXml.getElementsByTagNameNS("*", "pt"))) {
-        if (pt.getAttribute("type") === "pres") continue;
-        const tx = Array.from(pt.getElementsByTagNameNS("*", "t"))
-          .map((t) => t.textContent ?? "")
-          .join("")
-          .trim();
-        if (tx) items.push(`<li>${esc(tx)}</li>`);
-      }
-      if (items.length > 0) return { inline: "", blocks: [`<div class="w-smart"><ul>${items.join("")}</ul></div>`] };
-    }
-    return { inline: `<span class="w-mark" data-label="SmartArt"></span>`, blocks: [] };
-  }
-  return { inline: "", blocks: [] };
-}
-
-async function renderPict(ctx: Ctx, pict: Element): Promise<DrawingResult> {
-  let inline = "";
-  const blocks: string[] = [];
-  for (const imgData of Array.from(pict.getElementsByTagNameNS("*", "imagedata"))) {
-    const rId = rid(imgData, "id") ?? imgData.getAttribute("o:relid");
-    const { url, unsupported } = await ctx.pkg.image(ctx.part, rId);
-    if (unsupported) ctx.counts.unsupportedImage = (ctx.counts.unsupportedImage ?? 0) + 1;
-    if (url) inline += `<span class="w-img"><img data-src="${esc(url)}" alt=""></span>`;
-  }
-  for (const txbx of Array.from(pict.getElementsByTagNameNS("*", "txbxContent"))) {
-    const inner = await renderBlockList(ctx, flattenBlocks(txbx));
-    if (inner) blocks.push(`<div class="w-shape"><div class="w-shape-tx">${inner}</div></div>`);
-  }
-  return { inline, blocks };
 }
 
 // ---------- 段落内のインライン要素 ----------
@@ -545,7 +257,7 @@ async function renderRun(ctx: Ctx, rEl: Element, paraRun: RunStyle, fields: Fiel
         break;
       }
       case "drawing": {
-        const d = await renderDrawing(ctx, ch);
+        const d = await renderDrawing(drawingCtx(ctx), ch);
         if (d.inline) {
           buf += d.inline;
           hasVisible = true;
@@ -554,7 +266,7 @@ async function renderRun(ctx: Ctx, rEl: Element, paraRun: RunStyle, fields: Fiel
         break;
       }
       case "pict": {
-        const p = await renderPict(ctx, ch);
+        const p = await renderPict(drawingCtx(ctx), ch);
         if (p.inline) {
           buf += p.inline;
           hasVisible = true;
@@ -567,15 +279,16 @@ async function renderRun(ctx: Ctx, rEl: Element, paraRun: RunStyle, fields: Fiel
         const fallback = kid(ch, "Fallback");
         let inlineOut = "";
         const blockOut: string[] = [];
+        const dCtx = drawingCtx(ctx);
         const collect = async (holder: Element | undefined) => {
           if (!holder) return;
           for (const sub of Array.from(holder.children)) {
             if (sub.localName === "drawing") {
-              const r = await renderDrawing(ctx, sub);
+              const r = await renderDrawing(dCtx, sub);
               inlineOut += r.inline;
               blockOut.push(...r.blocks);
             } else if (sub.localName === "pict") {
-              const r = await renderPict(ctx, sub);
+              const r = await renderPict(dCtx, sub);
               inlineOut += r.inline;
               blockOut.push(...r.blocks);
             }
@@ -761,222 +474,6 @@ function classifyParagraph(styleId: string | undefined, styleName: string | unde
   return { tag: "p" };
 }
 
-// ---------- 表（w:tbl） ----------
-
-interface TblLook {
-  firstRow: boolean;
-  lastRow: boolean;
-  firstCol: boolean;
-  lastCol: boolean;
-  noHBand: boolean;
-  noVBand: boolean;
-}
-
-function parseTblLook(el: Element | undefined): TblLook {
-  if (!el) return { firstRow: true, lastRow: false, firstCol: false, lastCol: false, noHBand: false, noVBand: true };
-  const hasExplicit = ["firstRow", "lastRow", "firstColumn", "lastColumn", "noHBand", "noVBand"].some((a) => wAttr(el, a) !== null);
-  if (hasExplicit) {
-    return {
-      firstRow: wAttr(el, "firstRow") === "1",
-      lastRow: wAttr(el, "lastRow") === "1",
-      firstCol: wAttr(el, "firstColumn") === "1",
-      lastCol: wAttr(el, "lastColumn") === "1",
-      noHBand: wAttr(el, "noHBand") === "1",
-      noVBand: wAttr(el, "noVBand") === "1",
-    };
-  }
-  const bits = parseInt(wVal(el) ?? "0", 16) || 0;
-  return {
-    firstRow: !!(bits & 0x0020),
-    lastRow: !!(bits & 0x0040),
-    firstCol: !!(bits & 0x0080),
-    lastCol: !!(bits & 0x0100),
-    noHBand: !!(bits & 0x0200),
-    noVBand: !!(bits & 0x0400),
-  };
-}
-
-interface CellEntry {
-  el: Element;
-  col: number;
-  colspan: number;
-  rowspan: number;
-  skip: boolean;
-}
-
-function resolveConditional(
-  tblStyle: TableStyle,
-  look: TblLook,
-  r: number,
-  rowCount: number,
-  c: number,
-  colCount: number,
-): { borders?: Borders; cellBg?: string; run?: RunStyle; para?: ParaStyle } {
-  const conds = tblStyle.conditionals;
-  let borders: Borders | undefined;
-  let cellBg: string | undefined;
-  let run: RunStyle | undefined = tblStyle.run;
-  let para: ParaStyle | undefined = tblStyle.para;
-  if (!conds) return { borders, cellBg, run, para };
-
-  const keys: string[] = [];
-  if (!look.noHBand) {
-    const dataRow = look.firstRow ? r - 1 : r;
-    if (dataRow >= 0) keys.push(dataRow % 2 === 0 ? "band1Horz" : "band2Horz");
-  }
-  if (!look.noVBand) {
-    const dataCol = look.firstCol ? c - 1 : c;
-    if (dataCol >= 0) keys.push(dataCol % 2 === 0 ? "band1Vert" : "band2Vert");
-  }
-  if (look.firstCol && c === 0) keys.push("firstCol");
-  if (look.lastCol && c === colCount - 1) keys.push("lastCol");
-  if (look.lastRow && r === rowCount - 1) keys.push("lastRow");
-  if (look.firstRow && r === 0) keys.push("firstRow");
-
-  for (const k of keys) {
-    const hit = conds[k];
-    if (!hit) continue;
-    borders = mergeBorders(borders, hit.borders);
-    if (hit.cellBg) cellBg = hit.cellBg;
-    run = mergeRunStyle(run, hit.run);
-    para = mergeParaStyle(para, hit.para);
-  }
-  return { borders, cellBg, run, para };
-}
-
-async function renderTable(ctx: Ctx, tbl: Element): Promise<string> {
-  const tblPr = kid(tbl, "tblPr");
-  const styleId = wVal(kid(tblPr, "tblStyle")) ?? undefined;
-  const tblStyle = ctx.styles.tableStyle(styleId);
-  const look = parseTblLook(kid(tblPr, "tblLook"));
-
-  const tblBorders = mergeBorders(tblStyle.borders, parseBorders(kid(tblPr, "tblBorders"), ctx.theme));
-  const tblMargins = mergeCellMargins(tblStyle.cellMargins, parseCellMargins(kid(tblPr, "tblCellMar")));
-  const tblBg = resolveShading(kid(tblPr, "shd"), ctx.theme) ?? tblStyle.cellBg;
-  const tblWidth = parseTableWidth(kid(tblPr, "tblW"));
-  const tblJc = wVal(kid(tblPr, "jc"));
-  const tblInd = twips(kid(tblPr, "tblInd"), "w");
-
-  // 列グリッド（pt）
-  const gridCols = kids(kid(tbl, "tblGrid"), "gridCol").map((gc) => twips(gc, "w") ?? 0);
-  const gridTotal = gridCols.reduce((a, b) => a + b, 0);
-
-  // 行とセルの行列（vMerge → rowspan を計算）
-  const trEls = kids(tbl, "tr");
-  const matrix: CellEntry[][] = [];
-  const activeMerge = new Map<number, CellEntry>();
-
-  for (const tr of trEls) {
-    const row: CellEntry[] = [];
-    const incremented = new Set<CellEntry>();
-    let col = 0;
-    for (const tc of kids(tr, "tc")) {
-      const tcPr = kid(tc, "tcPr");
-      const colspan = Math.max(1, wNum(kid(tcPr, "gridSpan")) ?? 1);
-      const vmEl = kid(tcPr, "vMerge");
-      const vmVal = vmEl ? wVal(vmEl) : null;
-      const isContinue = !!vmEl && vmVal !== "restart";
-
-      if (isContinue && activeMerge.has(col)) {
-        const starter = activeMerge.get(col)!;
-        if (!incremented.has(starter)) {
-          starter.rowspan += 1;
-          incremented.add(starter);
-        }
-        row.push({ el: tc, col, colspan, rowspan: 1, skip: true });
-      } else {
-        const entry: CellEntry = { el: tc, col, colspan, rowspan: 1, skip: false };
-        if (vmEl && vmVal === "restart") {
-          for (let k = col; k < col + colspan; k++) activeMerge.set(k, entry);
-        } else {
-          for (let k = col; k < col + colspan; k++) activeMerge.delete(k);
-        }
-        row.push(entry);
-      }
-      col += colspan;
-    }
-    matrix.push(row);
-  }
-
-  const rowCount = matrix.length;
-  const colCount = Math.max(gridCols.length, ...matrix.map((r) => r.reduce((s, c) => s + c.colspan, 0)), 1);
-
-  const colgroup =
-    gridCols.length > 0 && gridTotal > 0
-      ? `<colgroup>${gridCols.map((w) => `<col style="width:${n3((w / gridTotal) * 100)}%">`).join("")}</colgroup>`
-      : "";
-
-  const rowsHtml: string[] = [];
-  for (let r = 0; r < rowCount; r++) {
-    const tr = trEls[r];
-    const trPr = kid(tr, "trPr");
-    const trH = twips(kid(trPr, "trHeight"));
-    const isHdr = !!kid(trPr, "tblHeader");
-    const trStyle = trH ? ` style="--trh:${n3(trH)}"` : "";
-
-    const cellsHtml: string[] = [];
-    for (const cell of matrix[r]) {
-      if (cell.skip) continue;
-      const tcPr = kid(cell.el, "tcPr");
-      const cond = resolveConditional(tblStyle, look, r, rowCount, cell.col, colCount);
-
-      // セルの枠線（外周は top/bottom/left/right、内側は insideH/insideV）
-      const effTblBorders = mergeBorders(tblBorders, cond.borders);
-      const tcBorders = parseBorders(kid(tcPr, "tcBorders"), ctx.theme);
-      const isTop = r === 0;
-      const isBottom = r + cell.rowspan >= rowCount;
-      const isLeft = cell.col === 0;
-      const isRight = cell.col + cell.colspan >= colCount;
-
-      const bt = tcBorders?.top ?? (isTop ? effTblBorders?.top : effTblBorders?.insideH);
-      const bb = tcBorders?.bottom ?? (isBottom ? effTblBorders?.bottom : effTblBorders?.insideH);
-      const bl = tcBorders?.left ?? (isLeft ? effTblBorders?.left : effTblBorders?.insideV);
-      const br = tcBorders?.right ?? (isRight ? effTblBorders?.right : effTblBorders?.insideV);
-
-      const bg = resolveShading(kid(tcPr, "shd"), ctx.theme) ?? cond.cellBg ?? tblBg;
-      const mar: CellMargins | undefined = mergeCellMargins(tblMargins, parseCellMargins(kid(tcPr, "tcMar")));
-      const tcW = parseTableWidth(kid(tcPr, "tcW"));
-      const va = wVal(kid(tcPr, "vAlign"));
-
-      const vars: string[] = [];
-      const cssBt = borderCss(bt);
-      const cssBb = borderCss(bb);
-      const cssBl = borderCss(bl);
-      const cssBr = borderCss(br);
-      if (cssBt) vars.push(`--bt:${cssBt}`);
-      if (cssBb) vars.push(`--bb:${cssBb}`);
-      if (cssBl) vars.push(`--bl:${cssBl}`);
-      if (cssBr) vars.push(`--br:${cssBr}`);
-      if (bg) vars.push(`--cbg:${bg}`);
-      if (mar?.top !== undefined) vars.push(`--pt-c:${n3(mar.top)}`);
-      if (mar?.right !== undefined) vars.push(`--pr-c:${n3(mar.right)}`);
-      if (mar?.bottom !== undefined) vars.push(`--pb-c:${n3(mar.bottom)}`);
-      if (mar?.left !== undefined) vars.push(`--pl-c:${n3(mar.left)}`);
-      if (tcW && !colgroup) vars.push(`--cw:${tcW}`);
-
-      const attrs: string[] = [];
-      if (cell.colspan > 1) attrs.push(`colspan="${cell.colspan}"`);
-      if (cell.rowspan > 1) attrs.push(`rowspan="${cell.rowspan}"`);
-      if (va === "center" || va === "bottom" || va === "top") attrs.push(`data-va="${va}"`);
-      if (vars.length) attrs.push(`style="${esc(vars.join(";"))}"`);
-
-      const inner = await renderBlockList(ctx, flattenBlocks(cell.el), { para: cond.para, run: cond.run, inCell: true });
-      const cellTag = isHdr ? "th" : "td";
-      cellsHtml.push(`<${cellTag}${attrs.length ? " " + attrs.join(" ") : ""}>${inner}</${cellTag}>`);
-    }
-    rowsHtml.push(`<tr${trStyle}>${cellsHtml.join("")}</tr>`);
-  }
-
-  const wrapVars: string[] = [];
-  if (tblWidth) wrapVars.push(`--tw:${tblWidth}`);
-  else if (gridTotal > 0) wrapVars.push(`--tw:calc(${n3(gridTotal)} * var(--pt))`);
-  if (tblInd) wrapVars.push(`--tind:${n3(tblInd)}`);
-  const alignAttr = tblJc === "center" || tblJc === "right" ? ` data-al="${tblJc}"` : "";
-  const styleAttr = wrapVars.length ? ` style="${esc(wrapVars.join(";"))}"` : "";
-  // <table> タグ自体は属性なしにして構造をシンプルに保つ（書式は外側の .w-tbl の CSS 変数から継承）
-  return `<div class="w-tbl"${styleAttr}${alignAttr}><table>${colgroup}${rowsHtml.join("")}</table></div>`;
-}
-
 // ---------- ブロック列（段落・見出し・リスト・表） ----------
 
 interface BlockOpts {
@@ -1004,7 +501,16 @@ async function renderBlockList(ctx: Ctx, blocks: Element[], opts: BlockOpts = {}
   for (const el of blocks) {
     if (el.localName === "tbl") {
       closeListsTo(0);
-      out.push(await renderTable(ctx, el));
+      out.push(
+        await renderTable(
+          {
+            theme: ctx.theme,
+            styles: ctx.styles,
+            renderCellBlocks: (cellBlocks, cellOpts) => renderBlockList(ctx, cellBlocks, cellOpts),
+          },
+          el,
+        ),
+      );
       continue;
     }
     if (el.localName !== "p") continue;
@@ -1192,7 +698,7 @@ function splitSections(body: Element): BodySection[] {
  */
 export async function docxToHtml(data: ArrayBuffer, overrides: HeadingOverrides = {}): Promise<DocxHtml> {
   const zip = await JSZip.loadAsync(data);
-  const pkg = new WordPackage(zip);
+  const pkg = new OoxmlPackage(zip);
   try {
     const docPart = (await pkg.relOfType("", "/officeDocument")) ?? "word/document.xml";
     const docEl = await pkg.xml(docPart);
@@ -1215,7 +721,6 @@ export async function docxToHtml(data: ArrayBuffer, overrides: HeadingOverrides 
     const counts: Record<string, number> = {};
     const footnoteIds: string[] = [];
     const endnoteIds: string[] = [];
-    const docRels = await pkg.rels(docPart);
 
     const ctx: Ctx = { pkg, part: docPart, theme, styles, numbering, overrides, counts, footnoteIds, endnoteIds };
     const sections = splitSections(body);
@@ -1224,16 +729,10 @@ export async function docxToHtml(data: ArrayBuffer, overrides: HeadingOverrides 
     for (const sec of sections) {
       const inner = await renderBlockList(ctx, sec.blocks);
 
-      let hdrText = "";
-      if (sec.layout.headerRid) {
-        const target = docRels.get(sec.layout.headerRid)?.target;
-        if (target) hdrText = extractPlainText(await pkg.xml(target));
-      }
-      let ftrText = "";
-      if (sec.layout.footerRid) {
-        const target = docRels.get(sec.layout.footerRid)?.target;
-        if (target) ftrText = extractPlainText(await pkg.xml(target));
-      }
+      const hdrTarget = sec.layout.headerRid ? await pkg.relTarget(docPart, sec.layout.headerRid) : null;
+      const hdrText = hdrTarget ? extractPlainText(await pkg.xml(hdrTarget)) : "";
+      const ftrTarget = sec.layout.footerRid ? await pkg.relTarget(docPart, sec.layout.footerRid) : null;
+      const ftrText = ftrTarget ? extractPlainText(await pkg.xml(ftrTarget)) : "";
 
       const hdrAttr = hdrText ? ` data-hdr="${esc(hdrText)}"` : "";
       const ftrAttr = ftrText ? ` data-ftr="${esc(ftrText)}"` : "";
@@ -1257,34 +756,21 @@ export async function docxToHtml(data: ArrayBuffer, overrides: HeadingOverrides 
     if (counts.math) warnings.push(`Word 数式 ${counts.math} 個はテキストとして表示しています`);
     if (counts.ole) warnings.push(`埋め込みオブジェクト ${counts.ole} 個は目印だけを表示しています`);
 
-    const tpl = document.createElement("template");
-    tpl.innerHTML = DOMPurify.sanitize(rawHtml, {
-      ADD_TAGS: ["section", "colgroup", "col"],
-      ADD_ATTR: ["data-al", "data-u", "data-caps", "data-va", "data-marker", "data-hdr", "data-ftr", "data-label", "data-geo", "data-dash", "data-float", "aria-hidden", "aria-label"],
+    const { html: out, text, viewKey } = finalizeOoxmlHtml(rawHtml, pkg, {
+      addTags: ["section", "colgroup", "col"],
+      addAttr: ["data-al", "data-u", "data-caps", "data-va", "data-marker", "data-hdr", "data-ftr", "data-label", "data-geo", "data-dash", "data-float", "aria-hidden", "aria-label"],
     });
-    let i = 0;
-    tpl.content.querySelectorAll(BLOCK_SELECTOR).forEach((el) => el.setAttribute("data-para", String(++i)));
-    const made = new Set(pkg.urls);
-    tpl.content.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
-      const u = img.getAttribute("data-src") ?? "";
-      if (made.has(u) || u.startsWith("data:image/")) img.setAttribute("src", u);
-      img.removeAttribute("data-src");
-    });
-
-    const out = tpl.innerHTML;
-    let viewKey = out;
-    for (const [u, t] of pkg.urlTargets) viewKey = viewKey.split(u).join(`zip:${t}`);
 
     return {
       html: out,
-      text: tpl.content.textContent ?? "",
+      text,
       warnings,
       headingStyles: Object.fromEntries(Object.entries(mergedHeadings).filter(([, l]) => l > 0)),
       urls: pkg.urls,
       viewKey,
     };
   } catch (e) {
-    revokeDocxUrls(pkg.urls);
+    revokeBlobUrls(pkg.urls);
     throw e;
   }
 }

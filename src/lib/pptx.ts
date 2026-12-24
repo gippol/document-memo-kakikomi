@@ -1,33 +1,20 @@
-import DOMPurify from "dompurify";
 import JSZip from "jszip";
 import {
   colorOf,
-  connectorPoints,
   customGeom,
   EMPTY_THEME,
-  EMU_PER_PT,
   fillOf,
-  kid,
-  kids,
-  levelStyle,
   lineOf,
-  n3,
-  num,
   parseTheme,
-  path,
   presetGeom,
-  rid,
-  runStyleOf,
   styleRefColor,
-  styleVars,
-  type Box,
   type Fill,
   type Geom,
   type Line,
-  type StyleSource,
-  type TextStyle,
   type Theme,
-} from "./pptxDraw";
+} from "./drawingml";
+import { EMU_PER_PT, escHtml as esc, finalizeOoxmlHtml, kid, kids, n3, num, OoxmlPackage, path, revokeBlobUrls, rid } from "./ooxml";
+import { connectorPoints, levelStyle, runStyleOf, styleVars, type Box, type StyleSource, type TextStyle } from "./pptxDraw";
 import { safeSliceStart } from "./text";
 
 /**
@@ -65,11 +52,8 @@ export interface PptxHtml {
   viewKey: string;
 }
 
-export function revokePptxUrls(urls: string[]): void {
-  for (const u of urls) URL.revokeObjectURL(u);
-}
+export { revokeBlobUrls as revokePptxUrls };
 
-const BLOCK_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li";
 /** 本文として扱わないプレースホルダー（スライド番号・日付・フッターなど） */
 const SKIP_PH = new Set(["sldNum", "dt", "ftr", "hdr", "sldImg"]);
 const TITLE_PH = new Set(["title", "ctrTitle"]);
@@ -81,104 +65,9 @@ const BODY_STYLE_PH = new Set(["body", "obj", "", "subTitle"]);
 const LINE_PRST = /^(line|straightConnector1|bentConnector\d|curvedConnector\d)$/;
 /** 既定のスライドの大きさ（4:3。presentation.xml に無いとき） */
 const DEFAULT_SLIDE = { cx: 9144000, cy: 6858000 };
-/** 画像として表示できる形式（EMF・WMF・TIFF などは目印だけ） */
-const IMAGE_MIME: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  bmp: "image/bmp",
-  webp: "image/webp",
-  svg: "image/svg+xml",
-};
 
-function parseXml(s: string): Element {
-  return new DOMParser().parseFromString(s, "application/xml").documentElement;
-}
 function desc(el: Element, name: string): Element[] {
   return Array.from(el.getElementsByTagNameNS("*", name));
-}
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-}
-
-/** zip 内のパスを解決する（Target は rels のあるパーツからの相対パス） */
-function resolvePart(from: string, target: string): string {
-  if (target.startsWith("/")) return target.slice(1);
-  const parts = from.split("/");
-  parts.pop();
-  for (const seg of target.split("/")) {
-    if (seg === "..") parts.pop();
-    else if (seg && seg !== ".") parts.push(seg);
-  }
-  return parts.join("/");
-}
-
-interface Rel {
-  type: string;
-  target: string;
-}
-
-class Package {
-  private cache = new Map<string, Element | null>();
-  private images = new Map<string, Promise<string | null>>();
-  /** 作った blob URL と、その画像の zip の中の名前 */
-  readonly urls: string[] = [];
-  readonly urlTargets = new Map<string, string>();
-  constructor(private zip: JSZip) {}
-
-  async xml(part: string): Promise<Element | null> {
-    if (!this.cache.has(part)) {
-      const s = await this.zip.file(part)?.async("string");
-      this.cache.set(part, s ? parseXml(s) : null);
-    }
-    return this.cache.get(part)!;
-  }
-
-  async rels(part: string): Promise<Map<string, Rel>> {
-    const i = part.lastIndexOf("/");
-    const relsPart = `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`;
-    const root = await this.xml(relsPart);
-    const out = new Map<string, Rel>();
-    for (const r of root ? kids(root, "Relationship") : []) {
-      const id = r.getAttribute("Id");
-      const target = r.getAttribute("Target");
-      if (!id || !target || r.getAttribute("TargetMode") === "External") continue;
-      out.set(id, { type: r.getAttribute("Type") ?? "", target: resolvePart(part, target) });
-    }
-    return out;
-  }
-
-  async relOfType(part: string, suffix: string): Promise<string | null> {
-    for (const r of (await this.rels(part)).values()) if (r.type.endsWith(suffix)) return r.target;
-    return null;
-  }
-
-  /**
-   * パーツから r:embed で参照される画像の URL（表示できない形式・見つからなければ null）。
-   * 同じ画像（マスターのロゴなど、全スライドに出るもの）は 1 つの blob URL を使い回し、HTML に画像のデータを繰り返し入れない。
-   * blob URL を作れない環境（テストの jsdom）では data URL
-   */
-  async image(fromPart: string, rId: string): Promise<string | null> {
-    const target = (await this.rels(fromPart)).get(rId)?.target;
-    if (!target) return null;
-    let p = this.images.get(target);
-    if (!p) {
-      const mime = IMAGE_MIME[target.split(".").pop()?.toLowerCase() ?? ""];
-      const file = this.zip.file(target);
-      if (!mime || !file) p = Promise.resolve(null);
-      else if (typeof URL.createObjectURL !== "function") p = file.async("base64").then((b64) => `data:${mime};base64,${b64}`);
-      else
-        p = file.async("uint8array").then((bytes) => {
-          const u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
-          this.urls.push(u);
-          this.urlTargets.set(u, target);
-          return u;
-        });
-      this.images.set(target, p);
-    }
-    return p;
-  }
 }
 
 // ---------- 文字 ----------
@@ -361,7 +250,7 @@ function phPosition(ph: Ph, layouts: (Element | null)[]): Pos | null {
 }
 
 interface Ctx {
-  pkg: Package;
+  pkg: OoxmlPackage;
   /** r:embed を解決するパーツ（スライド。飾りのときはレイアウト・マスター） */
   part: string;
   layout: Element | null;
@@ -465,7 +354,7 @@ async function shapeLook(ctx: Ctx, el: Element, box: Box): Promise<Look> {
   let vars = "";
   let attrs = ` data-geo="${geom.kind}"`;
   let inner = "";
-  const image = fill?.imageRid ? await ctx.pkg.image(ctx.part, fill.imageRid) : null;
+  const image = fill?.imageRid ? await ctx.pkg.imageUrl(ctx.part, fill.imageRid) : null;
   if (image) vars += `--img:url(&quot;${image}&quot;);`;
   if (geom.kind === "path") {
     const sf = fill && fill.solid !== "none" ? fill.solid : "none";
@@ -525,7 +414,7 @@ function textSources(ctx: Ctx, el: Element, ph: Ph | null): { sources: Sources; 
 async function smartArtHtml(ctx: Ctx, frame: Element): Promise<string | null> {
   const relIds = desc(frame, "relIds")[0];
   const dm = rid(relIds, "dm");
-  const target = dm && (await ctx.pkg.rels(ctx.part)).get(dm)?.target;
+  const target = await ctx.pkg.relTarget(ctx.part, dm);
   const data = target ? await ctx.pkg.xml(target) : null;
   if (!data) return null;
   const items: Para[] = [];
@@ -634,7 +523,7 @@ async function shapeBlocks(ctx: Ctx, el: Element): Promise<Block[]> {
       const media = path(el, "nvPicPr", "nvPr");
       const isMovie = !!(kid(media, "videoFile") || kid(media, "audioFile") || desc(el, "media").length);
       const r = rid(path(el, "blipFill", "blip"), "embed");
-      const url = r ? await ctx.pkg.image(ctx.part, r) : null;
+      const url = r ? await ctx.pkg.imageUrl(ctx.part, r) : null;
       const src = rect(path(el, "blipFill", "srcRect"));
       // src は無害化（DOMPurify は blob: を消す）の後で data-src から入れる
       const img = url ? `<img class="pic" data-src="${esc(url)}" alt="" draggable="false"${src ? ` style="${src}"` : ""}>` : "";
@@ -708,7 +597,7 @@ async function childBlocks(ctx: Ctx, tree: Element, sort = true): Promise<Block[
   return order.map((o) => o.b);
 }
 
-async function notesHtml(pkg: Package, slidePart: string): Promise<string> {
+async function notesHtml(pkg: OoxmlPackage, slidePart: string): Promise<string> {
   const part = await pkg.relOfType(slidePart, "/notesSlide");
   const root = part ? await pkg.xml(part) : null;
   if (!root) return "";
@@ -722,14 +611,14 @@ async function notesHtml(pkg: Package, slidePart: string): Promise<string> {
 }
 
 /** 背景（スライド → レイアウト → マスターの順に、最初に指定のあるもの）。CSS の background の値 */
-async function background(pkg: Package, parts: { part: string; root: Element | null }[], theme: Theme): Promise<string> {
+async function background(pkg: OoxmlPackage, parts: { part: string; root: Element | null }[], theme: Theme): Promise<string> {
   for (const { part, root } of parts) {
     const bg = path(root ?? undefined, "cSld", "bg");
     if (!bg) continue;
     const bgPr = kid(bg, "bgPr");
     const fill = fillOf(bgPr, theme);
     if (fill?.imageRid) {
-      const url = await pkg.image(part, fill.imageRid);
+      const url = await pkg.imageUrl(part, fill.imageRid);
       if (url) return `url(&quot;${url}&quot;) center / 100% 100%`;
     }
     if (fill && fill.css !== "none") return esc(fill.css);
@@ -751,12 +640,11 @@ async function decoHtml(ctx: Ctx, part: string | null, root: Element | null): Pr
 
 export async function pptxToHtml(data: ArrayBuffer): Promise<PptxHtml> {
   const zip = await JSZip.loadAsync(data);
-  const pkg = new Package(zip);
+  const pkg = new OoxmlPackage(zip);
   try {
     const presPart = "ppt/presentation.xml";
     const pres = await pkg.xml(presPart);
     if (!pres) throw new Error("presentation.xml がありません");
-    const presRels = await pkg.rels(presPart);
     const sldSz = kid(pres, "sldSz");
     const sw = (num(sldSz, "cx") || DEFAULT_SLIDE.cx) / EMU_PER_PT;
     const sh = (num(sldSz, "cy") || DEFAULT_SLIDE.cy) / EMU_PER_PT;
@@ -766,7 +654,7 @@ export async function pptxToHtml(data: ArrayBuffer): Promise<PptxHtml> {
     let html = "";
     let no = 0;
     for (const sldId of kids(kid(pres, "sldIdLst"), "sldId")) {
-      const target = presRels.get(rid(sldId, "id") ?? "")?.target;
+      const target = await pkg.relTarget(presPart, rid(sldId, "id"));
       const slide = target ? await pkg.xml(target) : null;
       if (!target || !slide) continue;
       no++;
@@ -813,23 +701,13 @@ export async function pptxToHtml(data: ArrayBuffer): Promise<PptxHtml> {
     if (counts.media) warnings.push(`動画・音声 ${counts.media} 個は目印だけを表示しています`);
     if (counts.other) warnings.push(`埋め込みオブジェクト ${counts.other} 個は目印だけを表示しています`);
 
-    const tpl = document.createElement("template");
-    tpl.innerHTML = DOMPurify.sanitize(html, { ADD_TAGS: ["section", "aside"], ADD_ATTR: ["data-hidden", "data-nopos", "data-nowrap", "data-vert", "data-dash", "data-u", "data-fh", "data-fv"] });
-    let i = 0;
-    tpl.content.querySelectorAll(BLOCK_SELECTOR).forEach((el) => el.setAttribute("data-para", String(++i)));
-    // 画像の URL は、ここで作った blob URL か data URL だけ（無害化の後に入れる）
-    const made = new Set(pkg.urls);
-    tpl.content.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
-      const u = img.getAttribute("data-src") ?? "";
-      if (made.has(u) || u.startsWith("data:image/")) img.setAttribute("src", u);
-      img.removeAttribute("data-src");
+    const { html: out, text, viewKey } = finalizeOoxmlHtml(html, pkg, {
+      addTags: ["section", "aside"],
+      addAttr: ["data-hidden", "data-nopos", "data-nowrap", "data-vert", "data-dash", "data-u", "data-fh", "data-fv"],
     });
-    const out = tpl.innerHTML;
-    let viewKey = out;
-    for (const [u, t] of pkg.urlTargets) viewKey = viewKey.split(u).join(`zip:${t}`);
-    return { html: out, text: tpl.content.textContent ?? "", warnings, slideCount: no, urls: pkg.urls, viewKey };
+    return { html: out, text, warnings, slideCount: no, urls: pkg.urls, viewKey };
   } catch (e) {
-    revokePptxUrls(pkg.urls);
+    revokeBlobUrls(pkg.urls);
     throw e;
   }
 }

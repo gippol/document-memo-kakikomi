@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { colorOf, connectorPoints, customGeom, fillOf, levelStyle, lineOf, parseTheme, presetGeom, type Theme } from "./pptxDraw";
+import { colorOf, customGeom, fillOf, lineOf, parseTheme, presetGeom, type Theme } from "./drawingml";
+import { connectorPoints, levelStyle } from "./pptxDraw";
 
 const A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const xml = (s: string) => new DOMParser().parseFromString(`<x ${A}>${s}</x>`, "application/xml").documentElement;

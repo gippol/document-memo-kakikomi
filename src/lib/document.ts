@@ -111,6 +111,20 @@ export function docKind(path: string): DocKind | null {
   return null;
 }
 
+function wrapParseError(label: string, byteLength: number, e: unknown): Error {
+  const msg = `${label} ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
+  return byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
+}
+
+async function parseBinary<T>(label: string, bytes: ArrayBuffer, parse: () => T | Promise<T>): Promise<T> {
+  try {
+    return await parse();
+  } catch (e) {
+    if (e instanceof NonRetryableDocError) throw e;
+    throw wrapParseError(label, bytes.byteLength, e);
+  }
+}
+
 async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<LoadedDoc> {
   const kind = docKind(path);
   if (kind === "markdown") {
@@ -127,13 +141,7 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     const bytes = await api.readDocumentBytes(root, path);
     // Word の OOXML 解析は開くときだけ読み込む
     const { docxToHtml } = await import("./docx");
-    let converted;
-    try {
-      converted = await docxToHtml(bytes, opts.docxHeadings);
-    } catch (e) {
-      const msg = `Word ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
-      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
-    }
+    const converted = await parseBinary("Word", bytes, () => docxToHtml(bytes, opts.docxHeadings));
     return {
       kind,
       html: converted.html,
@@ -148,25 +156,13 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     const bytes = await api.readDocumentBytes(root, path);
     // SheetJS も大きいので Excel を開くときだけ読み込む
     const { xlsxToBook } = await import("./xlsx");
-    let converted;
-    try {
-      converted = xlsxToBook(bytes);
-    } catch (e) {
-      const msg = `Excel ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
-      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
-    }
+    const converted = await parseBinary("Excel", bytes, () => xlsxToBook(bytes));
     return { kind, book: converted.book, warnings: converted.warnings, sha256: await sha256Hex(converted.text) };
   }
   if (kind === "pptx") {
     const bytes = await api.readDocumentBytes(root, path);
     const { pptxToHtml } = await import("./pptx");
-    let converted;
-    try {
-      converted = await pptxToHtml(bytes);
-    } catch (e) {
-      const msg = `PowerPoint ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
-      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
-    }
+    const converted = await parseBinary("PowerPoint", bytes, () => pptxToHtml(bytes));
     return {
       kind,
       html: converted.html,
@@ -183,15 +179,16 @@ async function loadOnce(root: string, path: string, opts: LoadOptions): Promise<
     const { pdfToHtml, pdfCacheSeed } = await import("./pdf");
     // キャッシュは PDF の中身（バイト列）と描き方ごと。PDF が変われば別のキャッシュになる
     const key = await sha256Hex(`${await sha256HexBytes(bytes)}\n${pdfCacheSeed()}`);
-    let converted;
-    try {
-      converted = await pdfToHtml(bytes, pdfCache(key));
-    } catch (e) {
-      const name = e instanceof Error ? e.name : "";
-      if (name === "PasswordException") throw new NonRetryableDocError("パスワード付きの PDF は開けません");
-      const msg = `PDF ファイルを解析できません（${e instanceof Error ? e.message : e}）`;
-      throw bytes.byteLength > LARGE_PARSE_NO_RETRY_BYTES ? new NonRetryableDocError(msg) : new Error(msg);
-    }
+    const converted = await parseBinary("PDF", bytes, async () => {
+      try {
+        return await pdfToHtml(bytes, pdfCache(key));
+      } catch (e) {
+        if (e instanceof Error && e.name === "PasswordException") {
+          throw new NonRetryableDocError("パスワード付きの PDF は開けません");
+        }
+        throw e;
+      }
+    });
     return {
       kind,
       html: converted.html,
