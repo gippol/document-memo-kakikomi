@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -64,7 +65,12 @@ function katexWoff2Only(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), tailwindcss(), pdfjsAssets(), katexWoff2Only()],
+  plugins: [react(), ...(process.env.VITEST ? [] : [tailwindcss(), pdfjsAssets()]), katexWoff2Only()],
+  test: {
+    // テストファイルは vi.mock を使わず各テストで状態を片付けるため、ワーカーとモジュール変換結果を再利用して高速化する
+    pool: "threads",
+    isolate: false,
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

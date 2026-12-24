@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadKatex, resetKatexForTest } from "../lib/katex";
 import { MathText } from "./MathText";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
+
+beforeEach(() => {
+  resetKatexForTest();
+});
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -24,8 +29,13 @@ function render(text: string) {
   return host;
 }
 
-/** KaTeX を読み込んで描き直すまで待つ（ほかのテストと並んで動くと、初めての読み込みに 1 秒以上かかる） */
-const settle = (el: HTMLElement) => vi.waitFor(() => expect(el.querySelector(".katex, .math-error")).not.toBeNull(), { timeout: 10_000 });
+/** KaTeX の非同期読み込みと再描画を act 内で完了させる */
+const settle = async (el: HTMLElement) => {
+  await act(async () => {
+    await loadKatex();
+  });
+  expect(el.querySelector(".katex, .math-error")).not.toBeNull();
+};
 
 describe("MathText", { timeout: 15_000 }, () => {
   it("数式の無いコメントは文字のまま", () => {

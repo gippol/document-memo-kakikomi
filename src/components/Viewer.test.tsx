@@ -3,7 +3,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ViewerPrefs } from "../hooks/useViewerPrefs";
-import { loadKatex } from "../lib/katex";
+import { loadKatex, resetKatexForTest } from "../lib/katex";
 import type { HeadingSpan } from "../lib/place";
 import { resolveRelativeImage, Viewer, type ViewerHandle } from "./Viewer";
 
@@ -73,6 +73,7 @@ const settle = async (el: HTMLElement) => {
 describe("Viewer (Markdown 数式)", { timeout: 15_000 }, () => {
   it("数式の無い状態から更新されたとき、事前読み込み済みの KaTeX を初回描画から使う", async () => {
     // まだ KaTeX 未読込の状態でマウントしたあと、document.ts と同様に事前読み込みしてから数式入りへ更新する
+    resetKatexForTest();
     const { el, viewerRef } = renderMarkdown("ふつうの文");
     expect(el.querySelector(".katex")).toBeNull();
 

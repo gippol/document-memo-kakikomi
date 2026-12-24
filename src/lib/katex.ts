@@ -22,6 +22,12 @@ export function loadKatex(): Promise<Katex> {
   return loading;
 }
 
+/** テスト用: モジュールキャッシュを未読込状態に戻す（isolate: false でも未読込→読込の経路を毎回検証する） */
+export function resetKatexForTest() {
+  loaded = null;
+  loading = null;
+}
+
 /** needed が true のときだけ KaTeX を読み込み、読み込み済みのモジュールを返す */
 export function useKatex(needed: boolean): Katex | null {
   const [katex, setKatex] = useState<Katex | null>(loaded);
