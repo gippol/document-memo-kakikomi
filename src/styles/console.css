@@ -1,0 +1,203 @@
+/* コンソール UI・フォーカス・リサイズハンドル・CSS Custom Highlight・暗い紙面トーン */
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+::selection {
+  background: var(--color-fg);
+  color: var(--color-bg);
+}
+
+* {
+  scrollbar-color: var(--color-line) var(--color-bg);
+}
+
+/* ボタン: [ ラベル ] 形式、ホバーで反転 */
+.btn {
+  padding: 0 0.4em;
+  color: var(--color-fg);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn::before {
+  content: "[ ";
+  color: var(--color-dim);
+}
+.btn::after {
+  content: " ]";
+  color: var(--color-dim);
+}
+.btn:hover:not(:disabled),
+.btn.on {
+  background: var(--color-fg);
+  color: var(--color-bg);
+}
+.btn:hover:not(:disabled)::before,
+.btn:hover:not(:disabled)::after,
+.btn.on::before,
+.btn.on::after {
+  color: var(--color-bg);
+}
+.btn:disabled {
+  color: var(--color-dim);
+  cursor: default;
+}
+
+/* キーボード操作時のフォーカス表示（コンソール風のアクセント枠） */
+.btn:focus-visible,
+button:focus-visible,
+a:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 1px;
+}
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -1px;
+}
+.btn.on:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* ペイン境界のリサイズハンドル（見た目は 1px の線のまま、左右/上下に当たり判定を広げる） */
+.pane-resizer {
+  position: relative;
+  flex-shrink: 0;
+  background: var(--color-line);
+}
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  z-index: 10;
+}
+.pane-resizer-v {
+  width: 1px;
+  cursor: col-resize;
+}
+.pane-resizer-v::after {
+  inset: 0 -4px;
+}
+.pane-resizer-h {
+  height: 1px;
+  cursor: row-resize;
+}
+.pane-resizer-h::after {
+  inset: -4px 0;
+}
+.pane-resizer:hover,
+.pane-resizer:active {
+  background: var(--color-accent);
+}
+
+/*
+ * ノートのハイライト（CSS Custom Highlight API。資料の DOM は書き換えない）。
+ * 種類ごとにマーカーの色を変える: メモ 黄・決定 緑・宿題 桃・質問 紫・リスク 灰・暗記 朱
+ * （選択中は橙、書きかけは青なので、それと紛れない色にする）。古いノートは色の上に波線を重ねる
+ */
+::highlight(note-memo) {
+  background-color: #f7dc9c;
+}
+::highlight(note-decision) {
+  background-color: #c4e6b4;
+}
+::highlight(note-action) {
+  background-color: #f6c3d4;
+}
+::highlight(note-question) {
+  background-color: #d8cdf5;
+}
+::highlight(note-risk) {
+  background-color: #d6d3cf;
+}
+::highlight(note-memorize) {
+  background-color: #f6b3a8;
+}
+::highlight(note-stale) {
+  text-decoration: underline wavy var(--color-warn);
+}
+::highlight(note-active) {
+  background-color: var(--color-accent);
+  color: #000;
+}
+::highlight(note-pending) {
+  background-color: #b9d7f2;
+}
+/* 赤シート: 文字を消して赤で塗る（ほかのハイライトより上） */
+::highlight(note-hidden) {
+  background-color: var(--color-sheet);
+  color: transparent;
+  text-decoration: none;
+}
+
+@keyframes card-flash {
+  from {
+    background: var(--color-hl);
+  }
+  to {
+    background: transparent;
+  }
+}
+.card-flash {
+  animation: card-flash 0.8s steps(4);
+}
+
+/* 暗い紙面トーン（Markdown / Word / Excel / PowerPoint 文字カードは本文ごと暗く、PDF / PowerPoint 図は背景マットを暗くする） */
+.paper-dark {
+  --color-paper: #191a1c;
+  --color-ink: #dcdad4;
+  --color-ink-dim: #9a968c;
+  --color-rule: #383632;
+  --paper-link: #7ab3f0;
+  --paper-code-bg: #26282c;
+  --paper-surface: #222428;
+  --paper-sel: rgb(78 138 204 / 0.45);
+  --paper-card-bg: #202226;
+  --sheet-chrome: #232529;
+  --sheet-cell-border: #2d2f34;
+  --sheet-count: var(--color-accent);
+  scrollbar-color: var(--color-rule) var(--color-paper);
+}
+/* 暗い紙面上のマーカーは文字が読めるよう背景を抑える（白紙ベースの PDF・PowerPoint 図・Word 紙面は対象外、発表者ノートは対象） */
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-memo),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-memo) {
+  background-color: rgb(236 210 142 / 0.28);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-decision),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-decision) {
+  background-color: rgb(159 212 159 / 0.28);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-action),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-action) {
+  background-color: rgb(242 158 192 / 0.28);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-question),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-question) {
+  background-color: rgb(195 176 245 / 0.28);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-risk),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-risk) {
+  background-color: rgb(181 176 168 / 0.28);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-memorize),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-memorize) {
+  background-color: rgb(240 154 132 / 0.3);
+}
+.paper-dark .doc:not(.doc-pdf):not(.pptx-layout):not(.docx-layout) ::highlight(note-pending),
+.paper-dark .pptx-layout .slide-notes ::highlight(note-pending) {
+  background-color: rgb(100 165 235 / 0.36);
+}

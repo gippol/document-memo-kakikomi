@@ -1,20 +1,23 @@
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Fragment, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
+import { usePdfPages } from "../hooks/usePdfPages";
 import type { ViewerPrefs } from "../hooks/useViewerPrefs";
 import { trimRange, type AnchorLocation } from "../lib/anchor";
 import type { TextDoc } from "../lib/document";
 import { headingElements, headingSpans, linesOfRange, locateInHtml, pageSpans, slideSpans, TextIndex, type PageSpan, type SlideSpan } from "../lib/dom";
-import { renderKatex, useKatex, type Katex } from "../lib/katex";
-import { hasMarkdownMath, remarkMath } from "../lib/markdownMath";
+import { useKatex } from "../lib/katex";
+import { hasMarkdownMath } from "../lib/markdownMath";
 import { NOTE_KINDS, type NoteKind } from "../lib/noteMeta";
 import type { HeadingSpan, PlaceOption } from "../lib/place";
 import { LS_KEYS, lsGet, lsSet } from "../lib/storage";
 import { lastAtOrAbove, notesPerEntry, tocByPage, tocEntries, topOf, type TocEntry } from "../lib/toc";
 import { clampFloatPos, DOC_ZOOM_STEPS, PDF_ZOOM_STEPS, pdfScaleOf, stepZoom } from "../lib/viewerPrefs";
+import { MarkdownContent, resolveRelativeImage } from "./MarkdownContent";
 import { ViewerBar } from "./ViewerBar";
+import { ViewerNotices } from "./ViewerNotices";
+import { ViewerSideNav } from "./ViewerSideNav";
+
+export { resolveRelativeImage };
 
 export interface HighlightSpec {
   id: string;
@@ -66,166 +69,6 @@ interface Props {
   prefs: ViewerPrefs;
 }
 
-/** hast の要素に元 Markdown の行番号を data-sl / data-el として付与する */
-function rehypeSourceLines() {
-  type HNode = {
-    type: string;
-    properties?: Record<string, unknown>;
-    position?: { start: { line: number }; end: { line: number } };
-    children?: HNode[];
-  };
-  const walk = (n: HNode) => {
-    if (n.type === "element" && n.position) {
-      n.properties = { ...n.properties, dataSl: n.position.start.line, dataEl: n.position.end.line };
-    }
-    n.children?.forEach(walk);
-  };
-  return (tree: HNode) => walk(tree);
-}
-
-/**
- * Markdown 内の相対画像パスを、資料フォルダからの相対パスへ解決する。
- * 絶対パス・ドライブレター・スキーム付き URL・`..` で資料フォルダ外へ出るパスは null を返す。
- */
-export function resolveRelativeImage(docRelPath: string, src: string): string | null {
-  const cleaned = src.trim().split(/[?#]/, 1)[0].replace(/\\/g, "/");
-  if (!cleaned) return null;
-  if (cleaned.startsWith("/") || /^[a-zA-Z]:/.test(cleaned) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) {
-    return null;
-  }
-  const parts = docRelPath.replace(/\\/g, "/").split("/");
-  parts.pop();
-  for (const rawSeg of cleaned.split("/")) {
-    let seg: string;
-    try {
-      seg = decodeURIComponent(rawSeg);
-    } catch {
-      // ファイル名に生の "%" を含む場合（例: 売上100%.png）はそのまま扱う
-      seg = rawSeg;
-    }
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (parts.length === 0) return null;
-      parts.pop();
-      continue;
-    }
-    // デコード後にパス区切りやドライブ指定が混入したものは拒否
-    if (seg.includes("/") || seg.includes("\\") || /^[a-zA-Z]:/.test(seg)) return null;
-    parts.push(seg);
-  }
-  return parts.length > 0 ? parts.join("/") : null;
-}
-
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
-const REHYPE_PLUGINS = [rehypeSourceLines];
-
-type MathElementProps = Record<string, unknown> & {
-  className?: string;
-  "data-math"?: string;
-  "data-math-raw"?: string;
-};
-
-/** Markdown 本文中の数式要素（KaTeX は output: "html" を使い、TextIndex の重複テキストを防ぐ） */
-function DocMath({
-  tag,
-  tex,
-  raw,
-  display,
-  katex,
-  className,
-  rest,
-}: {
-  tag: "div" | "span";
-  tex: string;
-  raw: string;
-  display: boolean;
-  katex: Katex | null;
-  className?: string;
-  rest: Record<string, unknown>;
-}) {
-  const html = useMemo(() => (katex ? renderKatex(katex, tex, display, "html") : null), [katex, tex, display]);
-  const Tag = tag;
-  if (!html) {
-    return (
-      <Tag {...rest} className={className}>
-        {raw}
-      </Tag>
-    );
-  }
-  if ("error" in html) {
-    return (
-      <Tag {...rest} className={className ? `${className} math-error` : "math-error"} title={`数式を表示できません: ${html.error}`}>
-        {raw}
-      </Tag>
-    );
-  }
-  return <Tag {...rest} className={className} dangerouslySetInnerHTML={{ __html: html.ok }} />;
-}
-
-const Markdown = memo(function Markdown({ content, docPath, katex }: { content: string; docPath: string; katex: Katex | null }) {
-  const components: Components = {
-    // クリック処理は本文コンテナでまとめて行う
-    a: ({ href, children, node: _node, ...rest }) => (
-      <a {...rest} href={href} title={href}>
-        {children}
-      </a>
-    ),
-    img: ({ src, alt, node: _node, ...rest }) => {
-      const s = typeof src === "string" ? src : "";
-      // 外部の画像は読み込まない（資料を開いたことが外部に伝わるのを防ぐ）。クリックでブラウザで開く。
-      // 目印の文字は CSS で表示し、アンカーの基準テキストには含めない
-      if (/^https?:/i.test(s)) {
-        return <a href={s} title={s} className="remote-img" data-label={`外部画像: ${alt || s}`} />;
-      }
-      if (!s) return <img {...rest} alt={alt} />;
-      if (/^data:image\//i.test(s)) return <img {...rest} src={s} alt={alt} />;
-      const rel = resolveRelativeImage(docPath, s);
-      if (!rel) {
-        return <span className="remote-img" title={s} data-label={`フォルダ外の画像: ${alt || s}`} />;
-      }
-      return <img {...rest} src={convertFileSrc(rel, "docasset")} alt={alt} />;
-    },
-    div: ({ node: _node, children, ...rawProps }) => {
-      const { "data-math": tex, "data-math-raw": raw, className, ...rest } = rawProps as MathElementProps;
-      if (typeof tex === "string") {
-        return <DocMath tag="div" tex={tex} raw={typeof raw === "string" ? raw : `$$\n${tex}\n$$`} display katex={katex} className={className} rest={rest} />;
-      }
-      return (
-        <div {...rest} className={className}>
-          {children}
-        </div>
-      );
-    },
-    span: ({ node: _node, children, ...rawProps }) => {
-      const { "data-math": tex, "data-math-raw": raw, className, ...rest } = rawProps as MathElementProps;
-      if (typeof tex === "string") {
-        const display = typeof className === "string" && className.split(/\s+/).includes("math-display");
-        return (
-          <DocMath
-            tag="span"
-            tex={tex}
-            raw={typeof raw === "string" ? raw : display ? `$$${tex}$$` : `$${tex}$`}
-            display={display}
-            katex={katex}
-            className={className}
-            rest={rest}
-          />
-        );
-      }
-      return (
-        <span {...rest} className={className}>
-          {children}
-        </span>
-      );
-    },
-  };
-  return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components}>
-      {content}
-    </ReactMarkdown>
-  );
-});
-
 function setHighlight(name: string, ranges: Range[], priority: number) {
   if (!("highlights" in CSS)) return;
   if (ranges.length === 0) {
@@ -265,7 +108,6 @@ export function Viewer(props: Props) {
    * （資料の末尾の短い節は画面の上 1/3 まで来ないため）
    */
   const jumpedRef = useRef<number | null>(null);
-  const tocNavRef = useRef<HTMLElement>(null);
   /** 描画した本文のテキスト索引（本文が変わるたびに作り直す） */
   const indexRef = useRef<TextIndex | null>(null);
   /** スクロール追従に使う見出し・スライド／ページ要素のキャッシュ（DOM 変更時だけ取り直す） */
@@ -392,110 +234,7 @@ export function Viewer(props: Props) {
     };
   }, [doc.kind, docKey, pptxView, prefs.docZoom]);
 
-  // PDF: ページ画像は、表示欄とその上下 1 画面分にあるページだけ描く（全ページ描くと大きい PDF で十数秒かかる）。
-  // 一度に 1 ページずつ、表示欄の中心に近いページから描く。未描画ページは CSS（::before）で読み込み表示を出す
-  useEffect(() => {
-    const sc = scrollRef.current;
-    const body = bodyRef.current;
-    if (doc.kind !== "pdf" || !sc || !body) return;
-    const images = doc.images;
-    const wanted = new Map<number, HTMLElement>();
-    /** この doc の版で既に描き終えたページ番号（文字の HTML が同じ再読込でも、新しい版の画像を描き直すため img.src は見ない） */
-    const loaded = new Set<number>();
-    /** 描けなかった回数。表示欄の近くにあるうちは、少し待って 3 回までやり直す */
-    const failures = new Map<number, number>();
-    const near = new Set<number>();
-    const retryTimers = new Set<ReturnType<typeof setTimeout>>();
-    let busy = false;
-    let stopped = false;
-    body.querySelectorAll<HTMLElement>("section[data-page]").forEach((s) => {
-      delete s.dataset.pageState;
-      s.querySelector<HTMLImageElement>("img.pdf-img")?.removeAttribute("src");
-    });
-    const nearest = () => {
-      const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2;
-      let best: [number, HTMLElement] | null = null;
-      let bestD = Infinity;
-      for (const [no, s] of wanted) {
-        const r = s.getBoundingClientRect();
-        const d = Math.abs((r.top + r.bottom) / 2 - mid);
-        if (d < bestD) [best, bestD] = [[no, s], d];
-      }
-      return best;
-    };
-    const pump = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        for (let next = nearest(); next && !stopped; next = nearest()) {
-          const [no, section] = next;
-          wanted.delete(no);
-          const img = section.querySelector<HTMLImageElement>("img.pdf-img");
-          if (!img || loaded.has(no)) continue;
-          try {
-            const url = await images.url(no);
-            if (!stopped) {
-              const markLoaded = () => {
-                if (!stopped) section.dataset.pageState = "loaded";
-              };
-              img.onload = markLoaded;
-              img.onerror = () => {
-                if (!stopped) section.dataset.pageState = "error";
-              };
-              img.src = url;
-              if (img.complete && img.naturalWidth > 0) markLoaded();
-              loaded.add(no);
-            }
-          } catch (e) {
-            if (stopped) break;
-            console.warn(`p.${no} を描けません`, e);
-            const n = (failures.get(no) ?? 0) + 1;
-            failures.set(no, n);
-            if (n < 3) {
-              const t = setTimeout(() => {
-                retryTimers.delete(t);
-                if (stopped || !near.has(no)) return;
-                wanted.set(no, section);
-                void pump();
-              }, 1000 * n);
-              retryTimers.add(t);
-            } else {
-              section.dataset.pageState = "error";
-            }
-          }
-        }
-      } finally {
-        busy = false;
-      }
-    };
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const s = e.target as HTMLElement;
-          const no = Number(s.dataset.page);
-          if (e.isIntersecting) {
-            near.add(no);
-            wanted.set(no, s);
-          } else {
-            near.delete(no);
-            wanted.delete(no);
-          }
-        }
-        void pump();
-      },
-      { root: sc, rootMargin: "100% 0px" },
-    );
-    body.querySelectorAll<HTMLElement>("section[data-page]").forEach((s) => io.observe(s));
-    return () => {
-      stopped = true;
-      io.disconnect();
-      retryTimers.forEach(clearTimeout);
-      body.querySelectorAll<HTMLImageElement>("img.pdf-img").forEach((img) => {
-        img.onload = null;
-        img.onerror = null;
-      });
-    };
-  }, [doc, docKey]);
+  usePdfPages(doc, docKey, scrollRef, bodyRef);
 
   // ハイライト描画
   useEffect(() => {
@@ -652,20 +391,13 @@ export function Viewer(props: Props) {
     setTocOpen(!tocOpen);
   };
 
-  // いまの節が目次の見えないところにあれば、目次をスクロールして見せる
-  useEffect(() => {
-    // scrollIntoView は外側の要素までスクロールすることがあるので、目次だけを動かす
-    const nav = tocNavRef.current;
-    const item = nav?.querySelector<HTMLElement>(`[data-toc="${currentHeading}"]`);
-    if (!nav || !item) return;
-    const n = nav.getBoundingClientRect();
-    const r = item.getBoundingClientRect();
-    // 上に固定した見出し行（目次・ページ一覧）の下に見えるようにする
-    const first = nav.firstElementChild;
-    const header = first?.classList.contains("sticky") ? first.getBoundingClientRect().height : 0;
-    if (r.top < n.top + header) nav.scrollTop -= n.top + header - r.top;
-    else if (r.bottom > n.bottom) nav.scrollTop += r.bottom - n.bottom;
-  }, [currentHeading, tocOpen]);
+  const onChangePptxView = (v: "layout" | "cards") => {
+    lsSet(LS_KEYS.pptxView, v);
+    // 表示を変えると文字の位置が変わるので、選択と「ノート追加」ボタンを消す
+    window.getSelection()?.removeAllRanges();
+    setFloatPos(null);
+    setPptxView(v);
+  };
 
   const notesPerHeading = useMemo(
     () => notesPerEntry(toc, highlights.map((h) => h.start)),
@@ -746,293 +478,96 @@ export function Viewer(props: Props) {
 
   const isPaperDesk = doc.kind === "docx" && docxView === "layout";
 
-  const view = (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
-      <ViewerBar
-        status={barStatus}
-        extra={docxToggle}
-        zoomPct={zoomPct}
-        minPct={zoomSteps[0]}
-        maxPct={zoomSteps[zoomSteps.length - 1]}
-        isFit={isPdf ? prefs.pdfZoom === "fit" : undefined}
-        onZoomOut={() => onZoomStep(-1)}
-        onZoomIn={() => onZoomStep(1)}
-        onZoomReset={onZoomReset}
-        onZoomFit={onZoomFit}
-        paperTone={prefs.paperTone}
-        onToggleTone={prefs.togglePaperTone}
-        toneTitle={
-          doc.kind === "pdf" || (doc.kind === "pptx" && pptxView === "layout") || isPaperDesk
-            ? "背景の明るさを切り替え（明 / 暗）"
-            : "紙面の明るさを切り替え（明 / 暗）"
-        }
-      />
-      <div
-        ref={scrollRef}
-        className={`relative min-h-0 flex-1 overflow-auto ${isPaperDesk ? "docx-desk" : "bg-paper"} ${prefs.paperTone === "dark" ? "paper-dark" : ""}`}
-        onScroll={onScroll}
-        onWheel={releaseJump}
-        onPointerDown={releaseJump}
-        onKeyDown={releaseJump}
-      >
-      {doc.kind === "markdown" && doc.encoding !== "UTF-8" && (
-        <p className="mx-auto max-w-[820px] px-12 pt-3 text-xs text-ink-dim">文字コード: {doc.encoding} として表示しています</p>
-      )}
-      {doc.kind === "pdf" && doc.warnings.length > 0 && (
-        <ul className="mx-auto max-w-[820px] list-disc px-12 pt-3 pl-17 text-xs text-ink-dim">
-          {doc.warnings.map((w) => (
-            <li key={w}>{w}</li>
-          ))}
-        </ul>
-      )}
-      {doc.kind === "pptx" && doc.warnings.length > 0 && (
-        <details className="mx-auto max-w-[820px] px-12 pt-3 text-xs text-ink-dim">
-          <summary className="cursor-pointer">PowerPoint 変換情報 ・ 再現できなかった要素 {doc.warnings.length}件</summary>
-          <ul className="mt-1 list-disc pl-5">
-            {doc.warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {doc.kind === "docx" && (doc.warnings.length > 0 || Object.keys(doc.headingStyles).length > 0) && (
-        <details className="mx-auto max-w-[820px] px-12 pt-3 text-xs text-ink-dim">
-          <summary className="cursor-pointer">
-            Word 変換情報
-            {Object.keys(doc.headingStyles).length > 0 && ` ・ 見出しとして扱った独自スタイル ${Object.keys(doc.headingStyles).length}件`}
-            {doc.warnings.length > 0 && ` ・ 再現できなかった要素 ${new Set(doc.warnings).size}件`}
-          </summary>
-          {Object.keys(doc.headingStyles).length > 0 && (
-            <ul className="mt-1 list-disc pl-5">
-              {Object.entries(doc.headingStyles).map(([name, lvl]) => (
-                <li key={name}>
-                  「{name}」→ 見出し{lvl}
-                </li>
-              ))}
-            </ul>
-          )}
-          {doc.warnings.length > 0 && (
-            <ul className="mt-1 list-disc pl-5">
-              {[...new Set(doc.warnings)].slice(0, 20).map((w) => (
-                <li key={w}>{w}</li>
-              ))}
-            </ul>
-          )}
-          <p className="mt-1">
-            見出しが正しく表示されない場合は、資料フォルダの .document-memo-kakikomi.json に {'{ "docxHeadings": { "スタイル名": 1 } }'} の形で指定できます（0 で見出しにしない）。
-          </p>
-        </details>
-      )}
-      <div
-        key={doc.kind}
-        ref={bodyRef}
-        className={`doc doc-${doc.kind}${doc.kind === "pptx" ? ` pptx-${pptxView}` : ""}${doc.kind === "docx" ? ` docx-${docxView}` : ""}`}
-        data-zoomed={
-          (doc.kind === "pptx" && pptxView === "layout" && prefs.docZoom !== 100) || (isPaperDesk && prefs.docZoom > 100)
-            ? "1"
-            : undefined
-        }
-        style={bodyStyle}
-        {...(doc.kind !== "markdown" ? { dangerouslySetInnerHTML: { __html: doc.html } } : {})}
-        onClick={(e) => {
-          // リンク: 外部 URL はブラウザで開き、文書内リンク（脚注など）はスクロール
-          const a = (e.target as Element).closest("a");
-          if (a && bodyRef.current?.contains(a)) {
-            e.preventDefault();
-            const href = a.getAttribute("href") ?? "";
-            if (/^https?:\/\//i.test(href)) void openUrl(href);
-            else if (href.startsWith("#")) bodyRef.current.querySelector(`[id="${CSS.escape(href.slice(1))}"]`)?.scrollIntoView({ block: "center" });
-            return;
-          }
-          const sel = window.getSelection();
-          if (sel && !sel.isCollapsed) return;
-          const off = indexRef.current?.offsetFromPoint(e.clientX, e.clientY) ?? null;
-          if (off !== null) props.onClickOffset(off);
-        }}
-      >
-        {doc.kind === "markdown" ? <Markdown content={doc.content} docPath={docPath} katex={katex} /> : undefined}
-      </div>
-      {floatPos && (
-        <button
-          className="btn absolute z-10 border border-fg bg-bg shadow-[0_4px_14px_rgba(0,0,0,0.45)]"
-          style={{ top: floatPos.top, left: floatPos.left }}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => props.onAddNote()}
-        >
-          + ノート (Ctrl+M)
-        </button>
-      )}
-      </div>
-    </div>
-  );
-
-  if (doc.kind === "pdf") {
-    // 見出し（タグ付き PDF の構造かしおり）があれば、ページの下にそのページの見出しを並べて目次にする。
-    // 開閉で本文（view）の位置が変わらないよう常に同じ形（一覧の欄＋本文）で返す
-    const hasToc = toc.length > 0;
-    const label = hasToc ? "ページ・目次" : "ページ";
-    const pdfPane = !tocOpen ? (
-      <button
-        className="w-6 shrink-0 border-r border-line py-2 text-xs text-dim hover:bg-line hover:text-fg [writing-mode:vertical-rl]"
-        title={`${label}を開く`}
-        onClick={toggleToc}
-      >
-        {label} »
-      </button>
-    ) : (
-      <nav
-        ref={tocNavRef}
-        aria-label={hasToc ? "ページと見出しの目次" : "ページ一覧"}
-        className={`${hasToc ? "w-52" : "w-24"} shrink-0 overflow-auto border-r border-line pb-1 text-xs`}
-      >
-        <div className="sticky top-0 z-10 flex items-center bg-bg px-2 py-0.5 text-dim">
-          <span className="truncate">{label}</span>
-          <button
-            className="ml-auto shrink-0 px-1 hover:text-fg"
-            title={`${label}を閉じる`}
-            aria-label={`${label}を閉じる`}
-            onClick={toggleToc}
-          >
-            «
-          </button>
-        </div>
-        {pagesWithHeadings.map((p) => (
-          <Fragment key={p.no}>
-            <button
-              className={`flex w-full gap-1 px-2 py-0.5 text-left hover:bg-line ${p.no === currentSlide ? "text-accent" : hasToc ? "text-dim" : ""}`}
-              onClick={() => goSlide(p.no)}
-            >
-              <span>p.{p.no}</span>
-              {notesPerSlide.get(p.no) ? <span className="ml-auto shrink-0 text-dim">({notesPerSlide.get(p.no)})</span> : null}
-            </button>
-            {p.entries.map((e) => (
-              <button
-                key={e.index}
-                data-toc={e.index}
-                className={`flex w-full gap-1 py-0.5 pr-2 text-left hover:bg-line ${e.index === currentHeading ? "text-accent" : e.depth === 0 ? "text-bright" : ""}`}
-                style={{ paddingLeft: 20 + Math.min(e.depth, 4) * 12 }}
-                title={e.text}
-                onClick={() => goHeading(e.index)}
-              >
-                <span className="truncate">{e.text}</span>
-                {notesPerHeading.get(e.index) ? <span className="ml-auto shrink-0 text-dim">({notesPerHeading.get(e.index)})</span> : null}
-              </button>
-            ))}
-          </Fragment>
-        ))}
-      </nav>
-    );
-    return (
-      <div className="flex h-full">
-        {pdfPane}
-        {view}
-      </div>
-    );
-  }
-  if (doc.kind === "docx" || doc.kind === "markdown") {
-    // 目次の有無・開閉で本文（view）の位置が変わると React が本文を作り直し、テキスト索引が古い DOM を指してしまう。
-    // 見出しが無くても常に同じ形（目次の欄＋本文）で返す
-    const tocPane =
-      toc.length === 0 ? null : !tocOpen ? (
-        <button
-          className="w-6 shrink-0 border-r border-line py-2 text-xs text-dim hover:bg-line hover:text-fg [writing-mode:vertical-rl]"
-          title="見出しの目次を開く"
-          onClick={toggleToc}
-        >
-          目次 »
-        </button>
-      ) : (
-        <nav ref={tocNavRef} aria-label="見出しの目次" className="w-52 shrink-0 overflow-auto border-r border-line pb-1 text-xs">
-          <div className="sticky top-0 flex items-center bg-bg px-2 py-0.5 text-dim">
-            <span>目次</span>
-            <button className="ml-auto px-1 hover:text-fg" title="目次を閉じる" aria-label="目次を閉じる" onClick={toggleToc}>
-              «
-            </button>
-          </div>
-          {toc.map((e) => (
-            <button
-              key={e.index}
-              data-toc={e.index}
-              className={`flex w-full gap-1 py-0.5 pr-2 text-left hover:bg-line ${e.index === currentHeading ? "text-accent" : e.depth === 0 ? "text-bright" : ""}`}
-              style={{ paddingLeft: 8 + Math.min(e.depth, 4) * 12 }}
-              title={e.text}
-              onClick={() => goHeading(e.index)}
-            >
-              <span className="truncate">{e.text}</span>
-              {notesPerHeading.get(e.index) ? <span className="ml-auto shrink-0 text-dim">({notesPerHeading.get(e.index)})</span> : null}
-            </button>
-          ))}
-        </nav>
-      );
-    return (
-      <div className="flex h-full">
-        {tocPane}
-        {view}
-      </div>
-    );
-  }
-  if (doc.kind !== "pptx") return view;
-  const pptxPane = !tocOpen ? (
-    <button
-      className="w-6 shrink-0 border-r border-line py-2 text-xs text-dim hover:bg-line hover:text-fg [writing-mode:vertical-rl]"
-      title="スライド一覧を開く"
-      onClick={toggleToc}
-    >
-      スライド »
-    </button>
-  ) : (
-    <nav aria-label="スライド一覧" className="w-52 shrink-0 overflow-auto border-r border-line pb-1 text-xs">
-      <div className="sticky top-0 z-10 flex items-center gap-1 bg-bg px-2 py-0.5 text-dim">
-        <div className="flex items-center gap-1" role="group" aria-label="スライドの表示">
-          <span>表示:</span>
-          {(
-            [
-              ["layout", "図", "スライドの見た目どおりに表示"],
-              ["cards", "文字", "スライドの文字だけを上から並べて表示"],
-            ] as const
-          ).map(([v, label, title]) => (
-            <button
-              key={v}
-              className={`px-1 ${pptxView === v ? "bg-fg text-bg" : "hover:text-fg"}`}
-              title={title}
-              aria-pressed={pptxView === v}
-              onClick={() => {
-                lsSet(LS_KEYS.pptxView, v);
-                // 表示を変えると文字の位置が変わるので、選択と「ノート追加」ボタンを消す
-                window.getSelection()?.removeAllRanges();
-                setFloatPos(null);
-                setPptxView(v);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <button className="ml-auto shrink-0 px-1 hover:text-fg" title="スライド一覧を閉じる" aria-label="スライド一覧を閉じる" onClick={toggleToc}>
-          «
-        </button>
-      </div>
-      {slides.map((s) => (
-        <button
-          key={s.no}
-          className={`flex w-full gap-1 px-2 py-0.5 text-left hover:bg-line ${s.no === currentSlide ? "text-accent" : ""}`}
-          title={s.title || undefined}
-          onClick={() => goSlide(s.no)}
-        >
-          <span className="w-6 shrink-0 text-right text-dim">{s.no}</span>
-          <span className={`truncate ${s.hidden ? "text-dim" : ""}`}>
-            {s.title || "（タイトルなし）"}
-            {s.hidden && "（非表示）"}
-          </span>
-          {notesPerSlide.get(s.no) ? <span className="ml-auto shrink-0 text-dim">({notesPerSlide.get(s.no)})</span> : null}
-        </button>
-      ))}
-    </nav>
-  );
+  // 開閉・目次の有無で本文（view）の位置が変わると React が本文を作り直し、テキスト索引が古い DOM を指してしまう。
+  // どの形式でも常に同じ形（サイドナビ＋本文）で返す
   return (
     <div className="flex h-full">
-      {pptxPane}
-      {view}
+      <ViewerSideNav
+        docKind={doc.kind}
+        open={tocOpen}
+        onToggle={toggleToc}
+        toc={toc}
+        pagesWithHeadings={pagesWithHeadings}
+        slides={slides}
+        currentSlide={currentSlide}
+        currentHeading={currentHeading}
+        notesPerHeading={notesPerHeading}
+        notesPerSlide={notesPerSlide}
+        onGoSlide={goSlide}
+        onGoHeading={goHeading}
+        pptxView={pptxView}
+        onChangePptxView={onChangePptxView}
+      />
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        <ViewerBar
+          status={barStatus}
+          extra={docxToggle}
+          zoomPct={zoomPct}
+          minPct={zoomSteps[0]}
+          maxPct={zoomSteps[zoomSteps.length - 1]}
+          isFit={isPdf ? prefs.pdfZoom === "fit" : undefined}
+          onZoomOut={() => onZoomStep(-1)}
+          onZoomIn={() => onZoomStep(1)}
+          onZoomReset={onZoomReset}
+          onZoomFit={onZoomFit}
+          paperTone={prefs.paperTone}
+          onToggleTone={prefs.togglePaperTone}
+          toneTitle={
+            doc.kind === "pdf" || (doc.kind === "pptx" && pptxView === "layout") || isPaperDesk
+              ? "背景の明るさを切り替え（明 / 暗）"
+              : "紙面の明るさを切り替え（明 / 暗）"
+          }
+        />
+        <div
+          ref={scrollRef}
+          className={`relative min-h-0 flex-1 overflow-auto ${isPaperDesk ? "docx-desk" : "bg-paper"} ${prefs.paperTone === "dark" ? "paper-dark" : ""}`}
+          onScroll={onScroll}
+          onWheel={releaseJump}
+          onPointerDown={releaseJump}
+          onKeyDown={releaseJump}
+        >
+          <ViewerNotices doc={doc} />
+          <div
+            key={doc.kind}
+            ref={bodyRef}
+            className={`doc doc-${doc.kind}${doc.kind === "pptx" ? ` pptx-${pptxView}` : ""}${doc.kind === "docx" ? ` docx-${docxView}` : ""}`}
+            data-zoomed={
+              (doc.kind === "pptx" && pptxView === "layout" && prefs.docZoom !== 100) || (isPaperDesk && prefs.docZoom > 100)
+                ? "1"
+                : undefined
+            }
+            style={bodyStyle}
+            {...(doc.kind !== "markdown" ? { dangerouslySetInnerHTML: { __html: doc.html } } : {})}
+            onClick={(e) => {
+              // リンク: 外部 URL はブラウザで開き、文書内リンク（脚注など）はスクロール
+              const a = (e.target as Element).closest("a");
+              if (a && bodyRef.current?.contains(a)) {
+                e.preventDefault();
+                const href = a.getAttribute("href") ?? "";
+                if (/^https?:\/\//i.test(href)) void openUrl(href);
+                else if (href.startsWith("#")) bodyRef.current.querySelector(`[id="${CSS.escape(href.slice(1))}"]`)?.scrollIntoView({ block: "center" });
+                return;
+              }
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed) return;
+              const off = indexRef.current?.offsetFromPoint(e.clientX, e.clientY) ?? null;
+              if (off !== null) props.onClickOffset(off);
+            }}
+          >
+            {doc.kind === "markdown" ? <MarkdownContent content={doc.content} docPath={docPath} katex={katex} /> : undefined}
+          </div>
+          {floatPos && (
+            <button
+              className="btn absolute z-10 border border-fg bg-bg shadow-[0_4px_14px_rgba(0,0,0,0.45)]"
+              style={{ top: floatPos.top, left: floatPos.left }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.onAddNote()}
+            >
+              + ノート (Ctrl+M)
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

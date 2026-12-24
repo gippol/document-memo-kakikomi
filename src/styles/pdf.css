@@ -1,0 +1,129 @@
+/* ---------- PDF（ページ画像＋透明な文字の層。pdf.js の pdf_viewer.css の textLayer を必要な分だけ移したもの） ---------- */
+.doc-pdf {
+  /* 1 = 72dpi。表示欄の幅・手動倍率に合わせて Viewer が書き換える */
+  --total-scale-factor: 1.25;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  max-width: none;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 24px 24px 80px;
+  line-height: 1;
+}
+.doc-pdf .pdf-page {
+  position: relative;
+  width: calc(var(--total-scale-factor) * var(--page-w) * 1px);
+  height: calc(var(--total-scale-factor) * var(--page-h) * 1px);
+  margin: 0 auto 20px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--color-rule);
+}
+/* 未描画ページは CSS の擬似要素で表示する（DOM にテキストノードを足さないのでアンカーに影響しない） */
+.doc-pdf .pdf-page:not([data-page-state="loaded"])::before {
+  content: "p." attr(data-page) " 読み込み中...";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #5f5f5f;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+.doc-pdf .pdf-page[data-page-state="error"]::before {
+  content: "p." attr(data-page) " を描画できませんでした";
+  color: var(--color-warn);
+}
+.doc-pdf .pdf-page:not([data-page-state="loaded"]) .pdf-img {
+  opacity: 0;
+}
+.doc-pdf .pdf-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  user-select: none;
+  pointer-events: none;
+}
+.doc-pdf .textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.doc-pdf .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+.doc-pdf .textLayer > :not(.markedContent),
+.doc-pdf .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.doc-pdf .textLayer .markedContent {
+  display: contents;
+}
+.doc-pdf .textLayer ::selection {
+  background: rgb(0 90 200 / 0.3);
+  color: transparent;
+}
+/* ページ画像の文字が見えるよう、ハイライトは半透明にして文字の層の文字は出さない */
+.doc-pdf ::highlight(note-memo) {
+  background-color: rgb(240 190 60 / 0.4);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-decision) {
+  background-color: rgb(90 180 70 / 0.35);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-action) {
+  background-color: rgb(230 90 140 / 0.3);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-question) {
+  background-color: rgb(140 110 220 / 0.3);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-risk) {
+  background-color: rgb(120 115 110 / 0.35);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-memorize) {
+  background-color: rgb(230 100 80 / 0.35);
+  color: transparent;
+}
+/* PDF の文字はページ画像にあるので、塗りは不透明にしてその上を覆う */
+.doc-pdf ::highlight(note-hidden) {
+  background-color: var(--color-sheet);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-stale) {
+  color: transparent;
+}
+.doc-pdf ::highlight(note-active) {
+  background-color: rgb(230 120 0 / 0.45);
+  color: transparent;
+}
+.doc-pdf ::highlight(note-pending) {
+  background-color: rgb(0 90 200 / 0.3);
+  color: transparent;
+}
